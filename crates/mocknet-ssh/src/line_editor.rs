@@ -1,5 +1,7 @@
 //! Turns the bytes a client types into command lines and echo.
 
+use mocknet_core::Key;
+
 const MAX_LINE: usize = 1024;
 
 const CTRL_C: u8 = 0x03;
@@ -75,6 +77,24 @@ impl LineEditor {
             _ => {}
         }
         None
+    }
+
+    /// Handles one byte typed at the paging prompt, which is not echoed.
+    pub fn feed_key(&mut self, byte: u8) -> Option<Key> {
+        let after_cr = std::mem::take(&mut self.after_cr);
+        if self.skip_escape(byte) {
+            return None;
+        }
+        match byte {
+            // The rest of the CR LF that ended the command or the last key.
+            b'\n' if after_cr => None,
+            b'\r' | b'\n' => {
+                self.after_cr = byte == b'\r';
+                Some(Key::NextLine)
+            }
+            b'q' | b'Q' | CTRL_C => Some(Key::Quit),
+            _ => Some(Key::NextPage),
+        }
     }
 
     /// Takes the unfinished line, for a client that hangs up without a newline.
@@ -158,6 +178,18 @@ mod tests {
         let (events, echo) = feed(&input);
         assert_eq!(events, [Event::Line("x".repeat(MAX_LINE))]);
         assert!(echo.contains('\x07'));
+    }
+
+    #[test]
+    fn paging_keys() {
+        let mut editor = LineEditor::default();
+        editor.feed(b'\r', &mut Vec::new());
+        let keys: Vec<_> = b"\n \r\n\n\x1b[Bqx\x03"
+            .iter()
+            .filter_map(|byte| editor.feed_key(*byte))
+            .collect();
+        let (page, line, quit) = (Key::NextPage, Key::NextLine, Key::Quit);
+        assert_eq!(keys, [page, line, line, quit, page, quit]);
     }
 
     #[test]

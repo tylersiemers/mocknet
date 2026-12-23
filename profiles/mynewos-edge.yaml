@@ -1,0 +1,12 @@
+# A second model of the same vendor: only what differs from `mynewos`.
+name: mynewos-edge
+extends: mynewos
+variables:
+  model: MN-900-EDGE
+  ports: "96"
+commands:
+  - match: display tunnels
+    output: |
+      tunnel  peer        state
+      1       192.0.2.10  established
+      2       192.0.2.20  established

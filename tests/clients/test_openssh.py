@@ -4,6 +4,7 @@ import re
 import socket
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -76,6 +77,18 @@ def test_shell_without_pty_reads_piped_commands(server, ssh):
     assert b"Processor board ID FOC" in result.stdout
 
 
+def test_piped_input_is_never_missed(server, ssh):
+    """Input can arrive together with the first prompt. That is a race, so many
+    sessions run at once to hit it."""
+
+    def run(_):
+        return ssh(server.strict, options=["RequestTTY=no"], input=b"show version")
+
+    with ThreadPoolExecutor(8) as pool:
+        for result in pool.map(run, range(80)):
+            assert b"Processor board ID FOC" in result.stdout
+
+
 def test_wrong_password_is_rejected_and_never_logged(server, ssh):
     secret = "wrong-secret-value"
     result = ssh(server.strict, "show version", password=secret)
@@ -117,7 +130,7 @@ def test_host_keys_are_ed25519_stable_and_distinct(server, tmp_path):
     # A second server with the same seed and IDs, on other ports.
     config = server.config.read_text()
     shifted = {}
-    for target in (server.strict, server.open):
+    for target in server.targets():
         with socket.create_server(("127.0.0.1", 0)) as free:
             shifted[target.port] = free.getsockname()[1]
     for old, new in shifted.items():

@@ -1,4 +1,4 @@
-# Every serial number and host key is derived from the seed.
+# Every generated value and host key is derived from the seed.
 seed: 1
 listen: 127.0.0.1
 profiles: profiles
@@ -9,3 +9,25 @@ devices:
     profile: cisco-ios
     # Or `credentials: accept-any` for any username with any password or key.
     credentials: { username: admin, password: mocknet }
+  - id: 2
+    hostname: pe-lab-00002
+    port: 20001
+    profile: nokia-sros
+    credentials: { username: admin, password: mocknet }
+  - id: 3
+    hostname: new-lab-00003
+    port: 20002
+    profile: mynewos
+    credentials: { username: admin, password: mocknet }
+  - id: 4
+    hostname: edge-lab-00004
+    port: 20003
+    profile: mynewos-edge
+    credentials: { username: admin, password: mocknet }
+    # Differences of this one device. Its commands win over the profile's.
+    variables: { version: "5.0.0-beta" }
+    commands:
+      - match: display tunnels
+        output: no tunnels on {{ hostname }}
+      - match: display secrets
+        output: there are none

@@ -1,252 +1,443 @@
-//! Vendor profiles: parsing, validation and template compilation.
+//! Vendor profiles: parsing, inheritance and validation.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-use minijinja::{Environment, UndefinedBehavior};
+use minijinja::Value;
 use serde::Deserialize;
 
+use crate::commands::{CommandError, CommandSet, CommandSource};
+use crate::filter::Filter;
 use crate::generate::{Pattern, PatternError};
+use crate::matcher::{MatchError, Matcher, PatternSource};
+use crate::template::{Sample, TemplateError, Templates};
 
-/// Identity used to try out every template while a profile loads.
-const SAMPLE_HOSTNAME: &str = "sample";
+/// Variables that MockNet sets itself.
+pub const RESERVED_VARIABLES: [&str; 4] = ["hostname", "device_id", "username", "command"];
+
+const BANNER: &str = "login_banner";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
     #[error("invalid YAML: {0}")]
     Yaml(String),
+    #[error("profile {profile:?} extends {parent:?}, which does not exist")]
+    UnknownParent { profile: String, parent: String },
+    #[error("profile {0:?} extends itself, directly or through its parents")]
+    Cycle(String),
+    #[error("two profiles are named {0:?}")]
+    DuplicateName(String),
+    #[error("profile {profile:?}: {source}")]
+    Invalid {
+        profile: String,
+        source: Box<InvalidProfile>,
+    },
+    #[error(
+        "variables `{first}` and `{second}` can generate the same value, so devices would not be unique; give their patterns different prefixes or lengths"
+    )]
+    Overlap { first: String, second: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InvalidProfile {
+    #[error("`{0}` is missing, and there is no parent profile to take it from")]
+    Missing(&'static str),
     #[error("{field} refers to mode {mode:?}, which is not defined")]
     UnknownMode { field: String, mode: String },
-    #[error("command {0:?} is defined twice")]
-    DuplicateCommand(String),
-    #[error("a command has an empty match")]
-    EmptyMatch,
-    #[error("variable `hostname` is reserved; it comes from the device")]
-    ReservedVariable,
+    #[error("variable `{0}` is reserved; MockNet sets it")]
+    ReservedVariable(String),
     #[error("variable `{name}`: {source}")]
     Variable { name: String, source: PatternError },
-    #[error("template error in {place}: {message}")]
-    Template { place: String, message: String },
+    #[error(
+        "variables `{0}` and `{1}` can generate the same value; give their patterns different prefixes or lengths"
+    )]
+    Overlap(String, String),
     #[error("ssh_version must be 1 to 200 printable ASCII characters")]
     SshVersion,
+    #[error("paging.{0}")]
+    Paging(&'static str),
+    #[error("pipe keyword {0:?} must be one word")]
+    PipeKeyword(String),
+    #[error("built-in commands: {0}")]
+    BuiltIn(#[from] MatchError),
+    #[error(transparent)]
+    Command(#[from] CommandError),
+    #[error(transparent)]
+    Template(#[from] TemplateError),
 }
 
-#[derive(Debug, Deserialize)]
+/// A profile as written in YAML. Everything except the name can come from the
+/// parent profile instead.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawProfile {
+pub struct ProfileSource {
     name: String,
-    vendor: String,
-    os: String,
-    #[serde(default)]
+    extends: Option<String>,
+    vendor: Option<String>,
+    os: Option<String>,
     ssh_version: Option<String>,
-    initial_mode: String,
-    modes: BTreeMap<String, RawMode>,
+    login_banner: Option<String>,
+    initial_mode: Option<String>,
     #[serde(default)]
-    transitions: Vec<RawTransition>,
+    modes: BTreeMap<String, ModeSource>,
     #[serde(default)]
-    paging: Option<RawPaging>,
-    unknown_command: String,
+    transitions: Vec<TransitionSource>,
+    logout_commands: Option<Vec<String>>,
+    paging: Option<PagingSource>,
+    pipes: Option<BTreeMap<String, Filter>>,
+    unknown_command: Option<String>,
     #[serde(default)]
-    variables: BTreeMap<String, RawVariable>,
+    variables: BTreeMap<String, VariableSource>,
     #[serde(default)]
-    commands: Vec<RawCommand>,
+    commands: Vec<CommandSource>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawMode {
+struct ModeSource {
     prompt: String,
+    /// Replaces the profile's `unknown_command` in this mode.
+    unknown_command: Option<String>,
 }
 
-/// Checked when the profile loads, but not acted on until milestone 2.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawTransition {
-    from: String,
-    #[allow(dead_code)]
-    command: String,
+struct TransitionSource {
+    from: OneOrMore,
+    command: PatternSource,
     to: String,
+    #[serde(default)]
+    output: String,
 }
 
-/// Only `disable_commands` has an effect until milestone 2.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum OneOrMore {
+    One(String),
+    More(Vec<String>),
+}
+
+impl OneOrMore {
+    fn to_vec(&self) -> Vec<String> {
+        match self {
+            Self::One(item) => vec![item.clone()],
+            Self::More(items) => items.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawPaging {
-    #[allow(dead_code)]
+struct PagingSource {
     prompt: String,
-    #[allow(dead_code)]
     default_lines: u32,
     #[serde(default)]
     disable_commands: Vec<String>,
+    /// A command that takes the page length as its last word; 0 disables paging.
+    length_command: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
-enum RawVariable {
+enum VariableSource {
     Value(String),
-    Generated(RawGenerated),
+    Generated(GeneratedSource),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawGenerated {
+struct GeneratedSource {
     generate: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawCommand {
-    r#match: String,
-    output: String,
-    #[serde(default)]
-    raw: bool,
+impl ProfileSource {
+    pub fn from_yaml(yaml: &str) -> Result<Self, ProfileError> {
+        serde_saphyr::from_str(yaml).map_err(|e| ProfileError::Yaml(e.to_string()))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Fills in what this profile leaves out. Commands are not copied, because
+    /// each profile's commands stay a separate resolution level.
+    fn inherit(&mut self, parent: &Self) {
+        fn fill<T: Clone>(own: &mut Option<T>, parent: &Option<T>) {
+            if own.is_none() {
+                own.clone_from(parent);
+            }
+        }
+        fn merge<T: Clone>(own: &mut BTreeMap<String, T>, parent: &BTreeMap<String, T>) {
+            for (name, value) in parent {
+                own.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        fill(&mut self.vendor, &parent.vendor);
+        fill(&mut self.os, &parent.os);
+        fill(&mut self.ssh_version, &parent.ssh_version);
+        fill(&mut self.login_banner, &parent.login_banner);
+        fill(&mut self.initial_mode, &parent.initial_mode);
+        fill(&mut self.logout_commands, &parent.logout_commands);
+        fill(&mut self.paging, &parent.paging);
+        fill(&mut self.pipes, &parent.pipes);
+        fill(&mut self.unknown_command, &parent.unknown_command);
+        merge(&mut self.modes, &parent.modes);
+        merge(&mut self.variables, &parent.variables);
+        // Later transitions give way to earlier ones, so the child's win.
+        self.transitions.extend_from_slice(&parent.transitions);
+    }
+}
+
+/// Commands that change the session. They come after the profile's own
+/// commands when a line is resolved.
+#[derive(Debug)]
+pub(crate) enum Action {
+    Enter {
+        mode: String,
+        /// Name of the template to show.
+        output: Option<String>,
+    },
+    Logout,
+    DisablePaging,
 }
 
 #[derive(Debug)]
-enum Variable {
-    Value(String),
-    Generated(Pattern),
+pub(crate) struct Paging {
+    pub prompt: String,
+    pub default_lines: u32,
+    /// Matched against a line without its last word.
+    pub length_command: Matcher<()>,
 }
 
-#[derive(Debug)]
-enum Output {
-    Raw(String),
-    /// Name of a compiled template in [`Profile::templates`].
-    Template(String),
+/// The commands that one profile defines.
+#[derive(Debug, Clone)]
+pub(crate) struct Layer {
+    pub profile: Arc<str>,
+    pub commands: Arc<CommandSet>,
 }
 
 /// A vendor template, ready to serve. Shared by all of its devices.
 #[derive(Debug)]
 pub struct Profile {
-    name: String,
+    /// Includes everything inherited except commands.
+    source: ProfileSource,
     vendor: String,
     os: String,
-    ssh_version: Option<String>,
     initial_mode: String,
-    unknown_command: String,
-    paging_commands: HashSet<String>,
-    variables: BTreeMap<String, Variable>,
-    commands: HashMap<String, Output>,
-    templates: Environment<'static>,
-    ignored: Vec<&'static str>,
+    /// This profile's commands, then each parent's, nearest first.
+    layers: Vec<Layer>,
+    actions: Matcher<Action>,
+    paging: Option<Paging>,
+    /// Prompts, banner, error text and transition output.
+    templates: Templates,
+    /// Variables with the same value on every device.
+    fixed: BTreeMap<String, String>,
+    fixed_values: Value,
+    generated: BTreeMap<String, Pattern>,
+}
+
+/// Compiles profiles that may extend each other.
+pub fn compile_all(
+    sources: impl IntoIterator<Item = ProfileSource>,
+) -> Result<HashMap<String, Arc<Profile>>, ProfileError> {
+    let mut waiting = BTreeMap::new();
+    for source in sources {
+        let name = source.name.clone();
+        if waiting.insert(name.clone(), source).is_some() {
+            return Err(ProfileError::DuplicateName(name));
+        }
+    }
+    for source in waiting.values() {
+        if let Some(parent) = &source.extends
+            && !waiting.contains_key(parent)
+        {
+            return Err(ProfileError::UnknownParent {
+                profile: source.name.clone(),
+                parent: parent.clone(),
+            });
+        }
+    }
+    let mut compiled: HashMap<String, Arc<Profile>> = HashMap::new();
+    while let Some((name, _)) = waiting.first_key_value() {
+        // Each pass compiles the profiles whose parent is ready.
+        let ready: Vec<String> = waiting
+            .values()
+            .filter(|source| {
+                let parent = source.extends.as_ref();
+                parent.is_none_or(|parent| compiled.contains_key(parent))
+            })
+            .map(|source| source.name.clone())
+            .collect();
+        if ready.is_empty() {
+            return Err(ProfileError::Cycle(name.clone()));
+        }
+        for name in ready {
+            if let Some(source) = waiting.remove(&name) {
+                let parent = source.extends.as_ref().and_then(|p| compiled.get(p));
+                let profile = Profile::compile(source, parent.map(Arc::as_ref))?;
+                compiled.insert(name, Arc::new(profile));
+            }
+        }
+    }
+    Ok(compiled)
+}
+
+/// Checks that generated values stay unique in a fleet that mixes profiles.
+pub fn check_fleet<'a>(
+    profiles: impl IntoIterator<Item = &'a Profile>,
+) -> Result<(), ProfileError> {
+    let mut patterns: BTreeMap<(&str, &str), (&str, &Pattern)> = BTreeMap::new();
+    for profile in profiles {
+        for (name, pattern) in &profile.generated {
+            // The same variable with the same pattern numbers devices the same
+            // way in every profile, so those values never meet.
+            patterns
+                .entry((name, pattern.text()))
+                .or_insert((profile.name(), pattern));
+        }
+    }
+    let patterns: Vec<_> = patterns.into_iter().collect();
+    for (i, ((name, _), (profile, pattern))) in patterns.iter().enumerate() {
+        for ((other_name, _), (other_profile, other)) in &patterns[i + 1..] {
+            if pattern.overlaps(other) {
+                return Err(ProfileError::Overlap {
+                    first: format!("{name}` of profile `{profile}"),
+                    second: format!("{other_name}` of profile `{other_profile}"),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Profile {
-    /// Parses a profile and tries out every template, so that a mistake is
-    /// reported here and not during an SSH session.
+    /// Compiles a profile that has no parent.
     pub fn from_yaml(yaml: &str) -> Result<Self, ProfileError> {
-        let raw: RawProfile =
-            serde_saphyr::from_str(yaml).map_err(|e| ProfileError::Yaml(e.to_string()))?;
+        let source = ProfileSource::from_yaml(yaml)?;
+        if let Some(parent) = source.extends {
+            return Err(ProfileError::UnknownParent {
+                profile: source.name,
+                parent,
+            });
+        }
+        Self::compile(source, None)
+    }
 
-        let check_mode = |field: &str, mode: &str| {
-            if raw.modes.contains_key(mode) {
-                Ok(())
-            } else {
-                Err(ProfileError::UnknownMode {
-                    field: field.to_owned(),
-                    mode: mode.to_owned(),
-                })
-            }
-        };
-        check_mode("initial_mode", &raw.initial_mode)?;
-        for transition in &raw.transitions {
-            check_mode("a transition", &transition.from)?;
-            check_mode("a transition", &transition.to)?;
-        }
-        if let Some(version) = &raw.ssh_version {
-            let printable = version.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
-            if version.is_empty() || version.len() > 200 || !printable {
-                return Err(ProfileError::SshVersion);
-            }
-        }
+    fn compile(source: ProfileSource, parent: Option<&Self>) -> Result<Self, ProfileError> {
+        let name = source.name.clone();
+        Self::build(source, parent).map_err(|source| ProfileError::Invalid {
+            profile: name,
+            source: Box::new(source),
+        })
+    }
 
-        let mut ignored = Vec::new();
-        if !raw.transitions.is_empty() {
-            ignored.push("transitions");
+    /// Tries out every template, inherited ones included, so that a mistake is
+    /// reported here and not during an SSH session.
+    fn build(mut source: ProfileSource, parent: Option<&Self>) -> Result<Self, InvalidProfile> {
+        let commands = std::mem::take(&mut source.commands);
+        if let Some(parent) = parent {
+            source.inherit(&parent.source);
         }
-        if raw.paging.is_some() {
-            ignored.push("paging.prompt");
-            ignored.push("paging.default_lines");
-        }
+        let missing = InvalidProfile::Missing;
+        let vendor = source.vendor.clone().ok_or(missing("vendor"))?;
+        let os = source.os.clone().ok_or(missing("os"))?;
+        let initial_mode = source.initial_mode.clone().ok_or(missing("initial_mode"))?;
+        let unknown_command = source
+            .unknown_command
+            .clone()
+            .ok_or(missing("unknown_command"))?;
 
-        let mut templates = Environment::new();
-        templates.set_undefined_behavior(UndefinedBehavior::Strict);
-        let mut add_template = |place: String, source: String| {
-            templates
-                .add_template_owned(place.clone(), source)
-                .map_err(|e| template_error(&place, &e))
-        };
-        for (name, mode) in raw.modes {
-            add_template(prompt_template(&name), mode.prompt)?;
-        }
-        let mut commands = HashMap::new();
-        for command in raw.commands {
-            let key = normalize(&command.r#match);
-            if key.is_empty() {
-                return Err(ProfileError::EmptyMatch);
-            }
-            let output = if command.raw {
-                Output::Raw(command.output)
-            } else {
-                let place = format!("command {key:?}");
-                add_template(place.clone(), command.output)?;
-                Output::Template(place)
-            };
-            if commands.insert(key.clone(), output).is_some() {
-                return Err(ProfileError::DuplicateCommand(key));
+        check_ssh_version(source.ssh_version.as_deref())?;
+        for word in source.pipes.iter().flatten().map(|(word, _)| word) {
+            if word.is_empty() || word.contains(|c: char| c.is_whitespace() || c == '|') {
+                return Err(InvalidProfile::PipeKeyword(word.clone()));
             }
         }
-
-        let mut variables = BTreeMap::new();
-        for (name, variable) in raw.variables {
-            if name == "hostname" {
-                return Err(ProfileError::ReservedVariable);
-            }
-            let variable = match variable {
-                RawVariable::Value(value) => Variable::Value(value),
-                RawVariable::Generated(generated) => {
-                    Variable::Generated(Pattern::parse(&generated.generate).map_err(|source| {
-                        ProfileError::Variable {
-                            name: name.clone(),
-                            source,
-                        }
-                    })?)
-                }
-            };
-            variables.insert(name, variable);
+        let is_mode = |mode: &str| source.modes.contains_key(mode);
+        if !is_mode(&initial_mode) {
+            return Err(InvalidProfile::UnknownMode {
+                field: "initial_mode".into(),
+                mode: initial_mode,
+            });
         }
 
+        let mut templates = Templates::new()?;
+        for (name, mode) in &source.modes {
+            templates.add(&prompt_place(name), &mode.prompt)?;
+            let error = mode.unknown_command.as_ref().unwrap_or(&unknown_command);
+            templates.add(&unknown_place(name), error)?;
+        }
+        if let Some(banner) = &source.login_banner {
+            templates.add(BANNER, banner)?;
+        }
+        let (actions, transition_outputs) = build_actions(&source, &mut templates)?;
+        let paging = source.paging.as_ref().map(build_paging).transpose()?;
+
+        let mut layers = vec![Layer {
+            profile: source.name.as_str().into(),
+            commands: Arc::new(CommandSet::new(&commands, is_mode)?),
+        }];
+        layers.extend(parent.into_iter().flat_map(|p| p.layers.iter().cloned()));
+
+        let (fixed, generated) = build_variables(&source.variables)?;
         let profile = Self {
-            name: raw.name,
-            vendor: raw.vendor,
-            os: raw.os,
-            ssh_version: raw.ssh_version,
-            initial_mode: raw.initial_mode,
-            unknown_command: raw.unknown_command,
-            paging_commands: raw
-                .paging
-                .iter()
-                .flat_map(|paging| &paging.disable_commands)
-                .map(|command| normalize(command))
-                .collect(),
-            variables,
-            commands,
+            vendor,
+            os,
+            initial_mode,
+            layers,
+            actions,
+            paging,
             templates,
-            ignored,
+            fixed_values: Value::from_pairs(fixed.clone()),
+            fixed,
+            generated,
+            source,
         };
 
-        let sample = profile
-            .variables_for(0, 0, SAMPLE_HOSTNAME)
-            .map_err(|(name, source)| ProfileError::Variable { name, source })?;
-        for (place, template) in profile.templates.templates() {
-            template
-                .render(&sample)
-                .map_err(|e| template_error(place, &e))?;
+        let mut sample = profile
+            .values_for(0, 0, &BTreeMap::new())
+            .map_err(|(name, source)| InvalidProfile::Variable { name, source })?;
+        sample.insert("hostname".into(), "sample".into());
+        sample.insert("device_id".into(), "0".into());
+        profile.check(&sample)?;
+        for place in transition_outputs {
+            let mut sample = profile.with_fixed(&sample);
+            sample.insert("username".into(), "admin".into());
+            profile.templates.check(&place, &sample)?;
         }
         Ok(profile)
     }
 
+    /// Tries out every template with a device's own variables.
+    pub(crate) fn check(&self, variables: &Sample) -> Result<(), CommandError> {
+        let mut sample = self.with_fixed(variables);
+        if self.source.login_banner.is_some() {
+            // Shown before the client says who it is, so without a username.
+            self.templates.check(BANNER, &sample)?;
+        }
+        sample.insert("username".into(), "admin".into());
+        for layer in &self.layers {
+            layer.commands.check(&sample)?;
+        }
+        for mode in self.source.modes.keys() {
+            self.templates.check(&prompt_place(mode), &sample)?;
+        }
+        sample.insert("command".into(), "show sample".into());
+        for mode in self.source.modes.keys() {
+            self.templates.check(&unknown_place(mode), &sample)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the variables that every device shares.
+    pub(crate) fn with_fixed(&self, variables: &Sample) -> Sample {
+        let mut all = self.fixed.clone();
+        all.extend(variables.clone());
+        all
+    }
+
     pub fn name(&self) -> &str {
-        &self.name
+        &self.source.name
     }
 
     pub fn vendor(&self) -> &str {
@@ -259,89 +450,188 @@ impl Profile {
 
     /// Software version the SSH server announces, without the `SSH-2.0-` prefix.
     pub fn ssh_version(&self) -> Option<&str> {
-        self.ssh_version.as_deref()
-    }
-
-    /// Settings that are valid but have no effect yet.
-    pub fn ignored_settings(&self) -> &[&'static str] {
-        &self.ignored
+        self.source.ssh_version.as_deref()
     }
 
     pub(crate) fn initial_mode(&self) -> &str {
         &self.initial_mode
     }
 
-    pub(crate) fn unknown_command(&self) -> &str {
-        &self.unknown_command
+    pub(crate) fn has_mode(&self, mode: &str) -> bool {
+        self.source.modes.contains_key(mode)
     }
 
-    pub(crate) fn disables_paging(&self, command: &str) -> bool {
-        self.paging_commands.contains(command)
+    pub(crate) fn layers(&self) -> &[Layer] {
+        &self.layers
     }
 
-    /// Works out the variables of one device. On failure, names the variable.
-    pub(crate) fn variables_for(
+    pub(crate) fn actions(&self) -> &Matcher<Action> {
+        &self.actions
+    }
+
+    pub(crate) fn paging(&self) -> Option<&Paging> {
+        self.paging.as_ref()
+    }
+
+    pub(crate) fn pipes(&self) -> Option<&BTreeMap<String, Filter>> {
+        self.source.pipes.as_ref()
+    }
+
+    pub(crate) fn fixed_values(&self) -> &Value {
+        &self.fixed_values
+    }
+
+    /// Generates the values of one device, except those it overrides. On
+    /// failure, names the variable.
+    pub(crate) fn values_for(
         &self,
         seed: u64,
         id: u32,
-        hostname: &str,
+        overrides: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, String>, (String, PatternError)> {
-        let mut values = BTreeMap::from([("hostname".to_owned(), hostname.to_owned())]);
-        for (name, variable) in &self.variables {
-            let value = match variable {
-                Variable::Value(value) => value.clone(),
-                Variable::Generated(pattern) => pattern
-                    .generate(seed, name, id)
-                    .map_err(|e| (name.clone(), e))?,
-            };
-            values.insert(name.clone(), value);
+        let mut values = overrides.clone();
+        for (name, pattern) in &self.generated {
+            if !values.contains_key(name) {
+                let value = pattern.generate(seed, name, id);
+                values.insert(name.clone(), value.map_err(|e| (name.clone(), e))?);
+            }
         }
         Ok(values)
     }
 
-    pub(crate) fn prompt(
+    pub(crate) fn prompt(&self, mode: &str, variables: &[Value]) -> Result<String, TemplateError> {
+        self.render(&prompt_place(mode), variables)
+    }
+
+    /// The error for an unknown command, or nothing if the mode accepts any.
+    pub(crate) fn unknown_command(
         &self,
         mode: &str,
-        variables: &BTreeMap<String, String>,
-    ) -> Result<String, minijinja::Error> {
-        self.render(&prompt_template(mode), variables)
+        variables: &[Value],
+    ) -> Result<String, TemplateError> {
+        self.render(&unknown_place(mode), variables)
     }
 
-    /// Output of a normalized command, or `None` if the profile lacks it.
-    pub(crate) fn command_output(
+    pub(crate) fn login_banner(
         &self,
-        command: &str,
-        variables: &BTreeMap<String, String>,
-    ) -> Option<Result<String, minijinja::Error>> {
-        Some(match self.commands.get(command)? {
-            Output::Raw(text) => Ok(text.clone()),
-            Output::Template(name) => self.render(name, variables),
-        })
+        variables: &[Value],
+    ) -> Option<Result<String, TemplateError>> {
+        self.source.login_banner.as_ref()?;
+        Some(self.render(BANNER, variables))
     }
 
-    fn render(
-        &self,
-        name: &str,
-        variables: &BTreeMap<String, String>,
-    ) -> Result<String, minijinja::Error> {
-        self.templates.get_template(name)?.render(variables)
+    /// Renders one of the profile's own templates by name.
+    pub(crate) fn render(&self, place: &str, variables: &[Value]) -> Result<String, TemplateError> {
+        self.templates.render(place, variables.iter().cloned())
     }
 }
 
-/// Trims a command and collapses runs of whitespace.
-pub(crate) fn normalize(command: &str) -> String {
-    command.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn prompt_template(mode: &str) -> String {
+fn prompt_place(mode: &str) -> String {
     format!("prompt of mode {mode:?}")
 }
 
-fn template_error(place: &str, error: &minijinja::Error) -> ProfileError {
-    ProfileError::Template {
-        place: place.to_owned(),
-        message: error.to_string(),
+fn unknown_place(mode: &str) -> String {
+    format!("unknown_command in mode {mode:?}")
+}
+
+fn check_ssh_version(version: Option<&str>) -> Result<(), InvalidProfile> {
+    let valid = version.is_none_or(|version| {
+        let printable = version.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
+        !version.is_empty() && version.len() <= 200 && printable
+    });
+    valid.then_some(()).ok_or(InvalidProfile::SshVersion)
+}
+
+/// Also returns the names of the templates that transitions show.
+fn build_actions(
+    source: &ProfileSource,
+    templates: &mut Templates,
+) -> Result<(Matcher<Action>, Vec<String>), InvalidProfile> {
+    let mut actions = Matcher::default();
+    let mut outputs = Vec::new();
+    for (index, transition) in source.transitions.iter().enumerate() {
+        let place = format!("transition {} ({})", index + 1, transition.command);
+        let from = transition.from.to_vec();
+        for mode in from.iter().chain([&transition.to]) {
+            if !source.modes.contains_key(mode) {
+                return Err(InvalidProfile::UnknownMode {
+                    field: place,
+                    mode: mode.clone(),
+                });
+            }
+        }
+        let output = if transition.output.is_empty() {
+            None
+        } else {
+            templates.add(&place, &transition.output)?;
+            outputs.push(place.clone());
+            Some(place)
+        };
+        let action = Action::Enter {
+            mode: transition.to.clone(),
+            output,
+        };
+        actions.add_fallback(&transition.command, Some(from), action)?;
     }
+    let default_logout = ["exit".to_owned()];
+    let logout = source.logout_commands.as_deref();
+    for command in logout.unwrap_or(&default_logout) {
+        actions.add_fallback(&command.as_str().into(), None, Action::Logout)?;
+    }
+    for command in source.paging.iter().flat_map(|p| &p.disable_commands) {
+        actions.add_fallback(&command.as_str().into(), None, Action::DisablePaging)?;
+    }
+    Ok((actions, outputs))
+}
+
+fn build_paging(source: &PagingSource) -> Result<Paging, InvalidProfile> {
+    if source.prompt.is_empty() || source.prompt.contains(char::is_control) {
+        return Err(InvalidProfile::Paging("prompt must be one line of text"));
+    }
+    if source.default_lines < 2 {
+        return Err(InvalidProfile::Paging("default_lines must be at least 2"));
+    }
+    let mut length_command = Matcher::default();
+    if let Some(command) = &source.length_command {
+        length_command.add(&command.as_str().into(), None, ())?;
+    }
+    Ok(Paging {
+        prompt: source.prompt.clone(),
+        default_lines: source.default_lines,
+        length_command,
+    })
+}
+
+type Variables = (BTreeMap<String, String>, BTreeMap<String, Pattern>);
+
+fn build_variables(
+    sources: &BTreeMap<String, VariableSource>,
+) -> Result<Variables, InvalidProfile> {
+    let mut fixed = BTreeMap::new();
+    let mut generated: BTreeMap<String, Pattern> = BTreeMap::new();
+    for (name, variable) in sources {
+        if RESERVED_VARIABLES.contains(&name.as_str()) {
+            return Err(InvalidProfile::ReservedVariable(name.clone()));
+        }
+        match variable {
+            VariableSource::Value(value) => {
+                fixed.insert(name.clone(), value.clone());
+            }
+            VariableSource::Generated(GeneratedSource { generate }) => {
+                let pattern =
+                    Pattern::parse(generate).map_err(|source| InvalidProfile::Variable {
+                        name: name.clone(),
+                        source,
+                    })?;
+                // Otherwise one device's `serial` could be another's `asset`.
+                if let Some((other, _)) = generated.iter().find(|(_, p)| p.overlaps(&pattern)) {
+                    return Err(InvalidProfile::Overlap(other.clone(), name.clone()));
+                }
+                generated.insert(name.clone(), pattern);
+            }
+        }
+    }
+    Ok((fixed, generated))
 }
 
 #[cfg(test)]
@@ -362,69 +652,139 @@ unknown_command: "nope"
         Profile::from_yaml(&format!("{MINIMAL}{extra}"))
     }
 
-    #[test]
-    fn built_in_cisco_profile_loads() {
-        let profile = Profile::from_yaml(include_str!("../../../profiles/cisco-ios.yaml")).unwrap();
-        assert_eq!(profile.name(), "cisco-ios");
-        assert_eq!(profile.vendor(), "Cisco");
-        assert_eq!(profile.os(), "IOS");
+    /// Loads something wrong and returns the message shown to the author.
+    fn error(extra: &str) -> String {
+        load(extra).unwrap_err().to_string()
+    }
+
+    fn compile(sources: &[&str]) -> Result<HashMap<String, Arc<Profile>>, ProfileError> {
+        compile_all(sources.iter().map(|y| ProfileSource::from_yaml(y).unwrap()))
     }
 
     #[test]
-    fn template_syntax_error_is_caught_on_load() {
-        let error = load("commands: [{ match: show x, output: '{{ oops' }]").unwrap_err();
-        assert!(matches!(error, ProfileError::Template { .. }), "{error}");
-        assert!(error.to_string().contains("show x"), "{error}");
+    fn built_in_profiles_load() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../profiles");
+        let sources = std::fs::read_dir(folder).unwrap().map(|entry| {
+            let yaml = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            ProfileSource::from_yaml(&yaml).unwrap()
+        });
+        let profiles = compile_all(sources).unwrap();
+        check_fleet(profiles.values().map(Arc::as_ref)).unwrap();
+        assert_eq!(profiles["cisco-ios"].vendor(), "Cisco");
+        assert_eq!(profiles["cisco-ios"].os(), "IOS");
+        assert_eq!(profiles["mynewos-edge"].vendor(), "MyNewCo", "inherited");
     }
 
     #[test]
-    fn undefined_variable_is_caught_on_load() {
-        let error = load("commands: [{ match: show x, output: '{{ typo }}' }]").unwrap_err();
-        assert!(matches!(error, ProfileError::Template { .. }), "{error}");
+    fn template_errors_are_caught_on_load() {
+        for bad in [
+            "{{ oops",
+            "{{ typo }}",
+            "{% if false %}{{ typo }}{% endif %}",
+        ] {
+            let message = error(&format!("commands: [{{ match: show x, output: '{bad}' }}]"));
+            assert!(message.contains("show x"), "{bad}: {message}");
+        }
+        let everywhere = [
+            "login_banner: '{{ typo }}'",
+            "login_banner: 'Hello {{ username }}'",
+            "transitions: [{ from: main, command: x, to: main, output: '{{ typo }}' }]",
+        ];
+        for bad in everywhere {
+            assert!(error(bad).contains("is not defined"), "{bad}");
+        }
     }
 
     #[test]
-    fn raw_output_may_contain_template_syntax() {
-        let profile =
-            load("commands: [{ match: show x, raw: true, output: '{{ literal {%' }]").unwrap();
-        let output = profile.command_output("show x", &BTreeMap::new());
-        assert_eq!(output.unwrap().unwrap(), "{{ literal {%");
+    fn templates_may_use_logic_and_reserved_variables() {
+        load(
+            r"
+commands:
+  - match: show x
+    output: '{% for i in range(3) %}{{ loop.index }} {{ hostname }} {{ device_id | int + i }} {{ username }}{% endfor %}'
+",
+        )
+        .unwrap();
     }
 
     #[test]
     fn duplicate_commands_are_rejected_after_normalizing() {
-        let error =
-            load("commands: [{ match: show x, output: a }, { match: ' show   x ', output: b }]")
-                .unwrap_err();
-        assert!(matches!(error, ProfileError::DuplicateCommand(_)));
+        let message =
+            error("commands: [{ match: show x, output: a }, { match: ' show   x ', output: b }]");
+        assert!(message.contains("defined twice"), "{message}");
     }
 
     #[test]
     fn unknown_modes_and_fields_are_rejected() {
-        assert!(matches!(
-            load("transitions: [{ from: main, command: x, to: missing }]"),
-            Err(ProfileError::UnknownMode { .. })
-        ));
+        for bad in [
+            "transitions: [{ from: main, command: x, to: missing }]",
+            "transitions: [{ from: [main, missing], command: x, to: main }]",
+            "commands: [{ match: x, output: '', modes: [missing] }]",
+        ] {
+            assert!(error(bad).contains("\"missing\""), "{bad}");
+        }
         assert!(matches!(load("comands: []"), Err(ProfileError::Yaml(_))));
     }
 
     #[test]
     fn bad_variables_are_rejected() {
-        assert!(matches!(
-            load("variables: { serial: { generate: FIXED } }"),
-            Err(ProfileError::Variable { .. })
-        ));
-        assert!(matches!(
-            load("variables: { hostname: x }"),
-            Err(ProfileError::ReservedVariable)
-        ));
+        assert!(error("variables: { serial: { generate: FIXED } }").contains("`serial`"));
+        for name in RESERVED_VARIABLES {
+            assert!(error(&format!("variables: {{ {name}: x }}")).contains("reserved"));
+        }
+        let message = error("variables: { a: { generate: 'X####' }, b: { generate: 'X##@@' } }");
+        assert!(message.contains("same value"), "{message}");
+        let message = error(
+            "variables: { port: x }\ncommands: [{ match: { regex: 'p (?P<port>.+)' }, output: '' }]",
+        );
+        assert!(message.contains("already the name"), "{message}");
     }
 
     #[test]
-    fn ssh_version_cannot_break_the_protocol_line() {
-        assert!(matches!(
-            load("ssh_version: \"a\\r\\nb\""),
-            Err(ProfileError::SshVersion)
-        ));
+    fn other_settings_are_checked() {
+        assert!(error("ssh_version: \"a\\r\\nb\"").contains("ssh_version"));
+        assert!(error("pipes: { 'a b': include }").contains("one word"));
+        assert!(error("paging: { prompt: \"a\\nb\", default_lines: 24 }").contains("one line"));
+        assert!(error("paging: { prompt: more, default_lines: 0 }").contains("at least"));
+    }
+
+    #[test]
+    fn a_child_only_states_its_differences() {
+        let child = "{ name: child, extends: test, os: ChildOS, variables: { v: child } }";
+        let parent = format!(
+            "{MINIMAL}variables: {{ v: parent }}\ncommands: [{{ match: show v, output: '{{{{ v }}}}' }}]"
+        );
+        let profiles = compile(&[child, &parent]).unwrap();
+        let child = &profiles["child"];
+        assert_eq!((child.vendor(), child.os()), ("Test", "ChildOS"));
+        assert_eq!(child.fixed["v"], "child");
+        let names: Vec<_> = child.layers().iter().map(|l| l.profile.as_ref()).collect();
+        assert_eq!(names, ["child", "test"]);
+    }
+
+    #[test]
+    fn broken_families_are_rejected() {
+        let missing = compile(&["{ name: a, extends: b }"]).unwrap_err();
+        assert!(matches!(missing, ProfileError::UnknownParent { .. }));
+        let cycle = compile(&["{ name: a, extends: b }", "{ name: b, extends: a }"]).unwrap_err();
+        assert!(matches!(cycle, ProfileError::Cycle(_)));
+        let twice = compile(&[MINIMAL, MINIMAL]).unwrap_err();
+        assert!(matches!(twice, ProfileError::DuplicateName(_)));
+        let incomplete = compile(&["{ name: a }"]).unwrap_err();
+        assert!(incomplete.to_string().contains("`vendor` is missing"));
+    }
+
+    #[test]
+    fn a_mixed_fleet_must_keep_values_unique() {
+        let profile = |name: &str, variable: &str, pattern: &str| {
+            let yaml = MINIMAL.replace("name: test", &format!("name: {name}"));
+            let variables = format!("variables: {{ {variable}: {{ generate: '{pattern}' }} }}");
+            Profile::from_yaml(&format!("{yaml}{variables}")).unwrap()
+        };
+        let a = profile("a", "serial", "X####");
+        check_fleet([&a, &profile("b", "serial", "X####")]).unwrap();
+        check_fleet([&a, &profile("b", "serial", "Y####")]).unwrap();
+        assert!(check_fleet([&a, &profile("b", "asset", "X####")]).is_err());
+        assert!(check_fleet([&a, &profile("b", "serial", "X@@@@")]).is_err());
     }
 }

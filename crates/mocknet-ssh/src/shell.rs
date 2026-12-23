@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use mocknet_core::{Session, Step};
+use mocknet_core::{Key, Pager, Session, Step};
 use russh::server::Msg;
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use tracing::{debug, error};
@@ -52,15 +52,20 @@ impl Shell {
         let mut has_pty = false;
         loop {
             match self.reader.wait().await.ok_or(Stop::Closed)? {
-                ChannelMsg::RequestPty { .. } => has_pty = true,
+                ChannelMsg::RequestPty { row_height, .. } => {
+                    has_pty = true;
+                    self.session.attach_terminal(row_height);
+                }
                 ChannelMsg::RequestShell { .. } => {
                     self.interact(has_pty).await?;
                     break;
                 }
                 ChannelMsg::Exec { command, .. } => {
                     let command = String::from_utf8_lossy(&command).into_owned();
-                    let (output, _) = self.execute(&command);
-                    self.write(output).await?;
+                    // Nobody is there to press a key, so without paging.
+                    if let Step::Output { text, .. } = self.execute(&command) {
+                        self.write(with_crlf(&text).into_bytes()).await?;
+                    }
                     break;
                 }
                 ChannelMsg::Eof | ChannelMsg::Close => return Err(Stop::Closed),
@@ -106,17 +111,31 @@ impl Shell {
                 },
                 None => {
                     self.write(std::mem::take(&mut output)).await?;
+                    if self.eof || !self.input.is_empty() {
+                        // Arrived during the write; no further message may come.
+                        continue;
+                    }
                     let message = self.reader.wait().await.ok_or(Stop::Closed)?;
                     self.accept(message)?;
                     continue;
                 }
             };
             if let Some(line) = line {
-                let (text, exit) = self.execute(&line);
-                output.extend(text);
-                if exit {
-                    self.write(output).await?;
-                    return Ok(());
+                match self.execute(&line) {
+                    Step::Output { text, page: None } => {
+                        output.extend(with_crlf(&text).into_bytes());
+                    }
+                    Step::Output {
+                        text,
+                        page: Some(lines),
+                    } => {
+                        self.write(std::mem::take(&mut output)).await?;
+                        self.page(Pager::new(text, lines), &mut editor).await?;
+                    }
+                    Step::Exit => {
+                        self.write(output).await?;
+                        return Ok(());
+                    }
                 }
                 output.extend(self.prompt());
             }
@@ -124,21 +143,57 @@ impl Shell {
         }
     }
 
-    /// Runs one command, returning its output and whether the session ends.
-    fn execute(&self, line: &str) -> (Vec<u8>, bool) {
-        match self.session.run(line) {
-            Ok(Step::Output(text)) => (with_crlf(&text), false),
-            Ok(Step::Exit) => (Vec::new(), true),
-            Err(e) => {
-                error!(error = %e, "could not render output");
-                (with_crlf(RENDER_FAILED), false)
-            }
+    /// Shows output one page at a time, waiting for a key in between.
+    async fn page(&mut self, mut pager: Pager, editor: &mut LineEditor) -> Result<(), Stop> {
+        let prompt = self.session.paging_prompt().to_owned();
+        let width = prompt.chars().count();
+        let erase = format!(
+            "{back}{blank}{back}",
+            back = "\x08".repeat(width),
+            blank = " ".repeat(width)
+        );
+        let mut output = with_crlf(pager.next(Key::NextPage));
+        while !pager.is_done() {
+            output.push_str(&prompt);
+            self.write(output.into_bytes()).await?;
+            let key = self.key(editor).await?;
+            output = erase.clone();
+            output.push_str(&with_crlf(pager.next(key)));
         }
+        self.write(output.into_bytes()).await
+    }
+
+    async fn key(&mut self, editor: &mut LineEditor) -> Result<Key, Stop> {
+        loop {
+            while let Some(byte) = self.input.pop_front() {
+                if let Some(key) = editor.feed_key(byte) {
+                    return Ok(key);
+                }
+            }
+            if self.eof {
+                return Ok(Key::Quit);
+            }
+            let message = self.reader.wait().await.ok_or(Stop::Closed)?;
+            self.accept(message)?;
+        }
+    }
+
+    fn execute(&mut self, line: &str) -> Step {
+        self.session.run(line).map_or_else(
+            |e| {
+                error!(error = %e, "could not render output");
+                Step::Output {
+                    text: RENDER_FAILED.to_owned(),
+                    page: None,
+                }
+            },
+            |reply| reply.step,
+        )
     }
 
     fn prompt(&self) -> Vec<u8> {
         match self.session.prompt() {
-            Ok(prompt) => prompt.into_bytes(),
+            Ok(prompt) => with_crlf(&prompt).into_bytes(),
             Err(e) => {
                 error!(error = %e, "could not render prompt");
                 b"#".to_vec()
@@ -193,8 +248,6 @@ fn collect(message: ChannelMsg, input: &mut VecDeque<u8>, eof: &mut bool) -> Res
     Ok(())
 }
 
-fn with_crlf(text: &str) -> Vec<u8> {
-    text.replace("\r\n", "\n")
-        .replace('\n', "\r\n")
-        .into_bytes()
+pub fn with_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }

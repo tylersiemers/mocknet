@@ -1,0 +1,131 @@
+# The model-driven CLI (MD-CLI), which is the default on current SR OS releases.
+name: nokia-sros
+vendor: Nokia
+os: SR OS
+ssh_version: OpenSSH_9.6
+initial_mode: operational
+modes:
+  # The prompt is a blank line, the context, then the prompt itself.
+  operational:
+    prompt: "\n[/]\nA:{{ username }}@{{ hostname }}# "
+  exclusive:
+    prompt: "\n(ex)[/]\nA:{{ username }}@{{ hostname }}# "
+    unknown_command: ""
+  private:
+    prompt: "\n(pr)[/]\nA:{{ username }}@{{ hostname }}# "
+    unknown_command: ""
+transitions:
+  - from: operational
+    command: edit-config exclusive
+    to: exclusive
+    output: |
+      INFO: CLI #2060: Entering exclusive configuration mode
+      INFO: CLI #2061: Uncommitted changes are discarded on configuration mode exit
+  - from: exclusive
+    command: quit-config
+    to: operational
+    output: "INFO: CLI #2064: Exiting exclusive configuration mode"
+  - from: operational
+    command: edit-config private
+    to: private
+    output: |
+      INFO: CLI #2070: Entering private configuration mode
+      INFO: CLI #2061: Uncommitted changes are discarded on configuration mode exit
+  - from: private
+    command: quit-config
+    to: operational
+    output: "INFO: CLI #2074: Exiting private configuration mode"
+logout_commands: [logout]
+paging:
+  prompt: "Press Q to quit, Enter to print next line or any other key to print next page."
+  default_lines: 24
+  disable_commands:
+    - environment more false
+    - environment no more
+    - //environment no more
+    - //environment more false
+pipes: { match: include, no-more: no-more }
+unknown_command: "MINOR: MGMT_CORE #2201: Unknown element - '{{ command }}'"
+variables:
+  version: "TiMOS-B-24.10.R1"
+  model: "7750 SR-1"
+  serial: { generate: "NS########@" }
+  mac: { generate: "02:00:0c:%%:%%:%0" }
+commands:
+  - match: show version
+    output: |
+      {{ version }} both/x86_64 Nokia {{ model }} Copyright (c) 2000-2024 Nokia.
+      All rights reserved. All use subject to applicable license agreements.
+      Built by builder in /builds/mock
+  - match: show system information
+    output: |
+
+      ===============================================================================
+      System Information
+      ===============================================================================
+      System Name            : {{ hostname }}
+      System Type            : {{ model }}
+      Chassis Topology       : Standalone
+      System Version         : {{ version[6:] }}
+      System Contact         :
+      System Location        :
+      System Active Slot     : A
+      System Up Time         : 87 days, 04:11:09.20 (hr:min:sec)
+      ===============================================================================
+  - match: show chassis
+    output: |
+
+      ===============================================================================
+      System Information
+      ===============================================================================
+        Name                              : {{ hostname }}
+        Type                              : {{ model }}
+        Chassis Topology                  : Standalone
+        Location                          : (Not Specified)
+        Number of slots                   : 2
+        Oper number of slots              : 2
+        Base MAC address                  : {{ mac }}
+      -------------------------------------------------------------------------------
+      Chassis Summary
+      -------------------------------------------------------------------------------
+        Chassis   Role                Status
+      -------------------------------------------------------------------------------
+        1         Standalone          up
+      ===============================================================================
+  - match: show chassis detail
+    output: |
+
+      ===============================================================================
+      Chassis 1 Detail
+      ===============================================================================
+        Chassis Status                    : up
+        Base MAC address                  : {{ mac }}
+
+        Hardware Data
+          Part number                     : 3HE00000AAAA01
+          CLEI code                       : MOCKNET000
+          Serial number                   : {{ serial }}
+          Manufacture date                : 01012024
+          Manufacturing deviations        : (Not Specified)
+      ===============================================================================
+  - match: show port
+    output: |
+
+      ===============================================================================
+      Ports on Slot 1
+      ===============================================================================
+      Port          Admin Link Port    Cfg  Oper LAG/ Port Port Port   C/QS/S/XFP/
+      Id            State      State   MTU  MTU  Bndl Mode Encp Type   MDIMDX
+      -------------------------------------------------------------------------------
+      {% for port in range(1, 33) %}
+      {{ "%-13s" | format("1/1/c%d" | format(port)) }} {{ "Up         Link Up" if port <= 4 else "Down       Down   " }}                         conn   100GBASE-LR4
+      {% endfor %}
+      ===============================================================================
+  # Moving to the root context, which is the only one simulated.
+  - match: exit all
+    output: ""
+  # Automation libraries send these at login and expect no output.
+  - match: environment command-completion space false
+    output: ""
+  - match: { regex: "environment console (width|length) [0-9]+" }
+    output: ""
