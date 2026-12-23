@@ -1,0 +1,200 @@
+//! Drives one SSH channel: an interactive shell or a single `exec` command.
+
+use std::collections::VecDeque;
+
+use mocknet_core::{Session, Step};
+use russh::server::Msg;
+use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
+use tracing::{debug, error};
+
+use crate::line_editor::{Event, LineEditor};
+
+/// Input a client may send ahead of the output it has read. A client that goes
+/// past this is not reading, so its channel is closed.
+const MAX_TYPE_AHEAD: usize = 64 * 1024;
+
+const RENDER_FAILED: &str = "% Internal error\n";
+
+/// Why a channel is ending before the client finished with it.
+#[derive(Debug)]
+enum Stop {
+    Closed,
+    TypeAheadFull,
+}
+
+pub async fn serve(channel: Channel<Msg>, session: Session) {
+    let (reader, writer) = channel.split();
+    let mut shell = Shell {
+        reader,
+        writer,
+        session,
+        input: VecDeque::new(),
+        eof: false,
+    };
+    if let Err(Stop::TypeAheadFull) = shell.run().await {
+        debug!("client sent too much input without reading output");
+    }
+    // The client may already be gone, in which case there is nobody to tell.
+    let _ = shell.writer.eof().await;
+    let _ = shell.writer.close().await;
+}
+
+struct Shell {
+    reader: ChannelReadHalf,
+    writer: ChannelWriteHalf<Msg>,
+    session: Session,
+    input: VecDeque<u8>,
+    eof: bool,
+}
+
+impl Shell {
+    async fn run(&mut self) -> Result<(), Stop> {
+        let mut has_pty = false;
+        loop {
+            match self.reader.wait().await.ok_or(Stop::Closed)? {
+                ChannelMsg::RequestPty { .. } => has_pty = true,
+                ChannelMsg::RequestShell { .. } => {
+                    self.interact(has_pty).await?;
+                    break;
+                }
+                ChannelMsg::Exec { command, .. } => {
+                    let command = String::from_utf8_lossy(&command).into_owned();
+                    let (output, _) = self.execute(&command);
+                    self.write(output).await?;
+                    break;
+                }
+                ChannelMsg::Eof | ChannelMsg::Close => return Err(Stop::Closed),
+                other => self.accept(other)?,
+            }
+        }
+        let _ = self.writer.exit_status(0).await;
+        Ok(())
+    }
+
+    async fn interact(&mut self, echo_input: bool) -> Result<(), Stop> {
+        let mut editor = LineEditor::default();
+        let mut output = self.prompt();
+        loop {
+            // Write after each command rather than after each packet: one packet
+            // can hold thousands of commands, and their output must not pile up.
+            let mut echo = Vec::new();
+            let event = loop {
+                match self.input.pop_front() {
+                    Some(byte) => {
+                        if let Some(event) = editor.feed(byte, &mut echo) {
+                            break Some(event);
+                        }
+                    }
+                    None => break None,
+                }
+            };
+            if echo_input {
+                output.append(&mut echo);
+            }
+            let line = match event {
+                Some(Event::Line(line)) => Some(line),
+                Some(Event::Interrupt) => {
+                    output.extend(self.prompt());
+                    None
+                }
+                None if self.eof => match editor.take_partial() {
+                    Some(line) => Some(line),
+                    None => {
+                        self.write(output).await?;
+                        return Ok(());
+                    }
+                },
+                None => {
+                    self.write(std::mem::take(&mut output)).await?;
+                    let message = self.reader.wait().await.ok_or(Stop::Closed)?;
+                    self.accept(message)?;
+                    continue;
+                }
+            };
+            if let Some(line) = line {
+                let (text, exit) = self.execute(&line);
+                output.extend(text);
+                if exit {
+                    self.write(output).await?;
+                    return Ok(());
+                }
+                output.extend(self.prompt());
+            }
+            self.write(std::mem::take(&mut output)).await?;
+        }
+    }
+
+    /// Runs one command, returning its output and whether the session ends.
+    fn execute(&self, line: &str) -> (Vec<u8>, bool) {
+        match self.session.run(line) {
+            Ok(Step::Output(text)) => (with_crlf(&text), false),
+            Ok(Step::Exit) => (Vec::new(), true),
+            Err(e) => {
+                error!(error = %e, "could not render output");
+                (with_crlf(RENDER_FAILED), false)
+            }
+        }
+    }
+
+    fn prompt(&self) -> Vec<u8> {
+        match self.session.prompt() {
+            Ok(prompt) => prompt.into_bytes(),
+            Err(e) => {
+                error!(error = %e, "could not render prompt");
+                b"#".to_vec()
+            }
+        }
+    }
+
+    /// Sends output, waiting while the client is slow to read it.
+    ///
+    /// Input keeps being collected meanwhile. If it were not, the connection
+    /// would stall: it could not get past our unread input to the message that
+    /// lets us send more.
+    async fn write(&mut self, output: Vec<u8>) -> Result<(), Stop> {
+        if output.is_empty() {
+            return Ok(());
+        }
+        let Self {
+            reader,
+            writer,
+            input,
+            eof,
+            ..
+        } = self;
+        let sending = writer.data_bytes(output);
+        tokio::pin!(sending);
+        loop {
+            tokio::select! {
+                result = &mut sending => return result.map_err(|_| Stop::Closed),
+                message = reader.wait() => collect(message.ok_or(Stop::Closed)?, input, eof)?,
+            }
+        }
+    }
+
+    fn accept(&mut self, message: ChannelMsg) -> Result<(), Stop> {
+        collect(message, &mut self.input, &mut self.eof)
+    }
+}
+
+fn collect(message: ChannelMsg, input: &mut VecDeque<u8>, eof: &mut bool) -> Result<(), Stop> {
+    match message {
+        ChannelMsg::Data { data } => {
+            if input.len() + data.len() > MAX_TYPE_AHEAD {
+                return Err(Stop::TypeAheadFull);
+            }
+            input.extend(data.iter());
+        }
+        ChannelMsg::Eof => *eof = true,
+        ChannelMsg::Close => return Err(Stop::Closed),
+        // Window changes, signals and environment variables have no effect.
+        _ => {}
+    }
+    Ok(())
+}
+
+fn with_crlf(text: &str) -> Vec<u8> {
+    text.replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+        .into_bytes()
+}

@@ -1,0 +1,11 @@
+# Every serial number and host key is derived from the seed.
+seed: 1
+listen: 127.0.0.1
+profiles: profiles
+devices:
+  - id: 1
+    hostname: sw-lab-00001
+    port: 20000
+    profile: cisco-ios
+    # Or `credentials: accept-any` for any username with any password or key.
+    credentials: { username: admin, password: mocknet }

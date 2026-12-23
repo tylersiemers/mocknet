@@ -1,0 +1,37 @@
+name: cisco-ios
+vendor: Cisco
+os: IOS
+ssh_version: Cisco-1.25
+initial_mode: privileged
+modes:
+  user:       { prompt: "{{ hostname }}>" }
+  privileged: { prompt: "{{ hostname }}#" }
+  config:     { prompt: "{{ hostname }}(config)#" }
+transitions:
+  - { from: user,       command: enable,             to: privileged }
+  - { from: privileged, command: disable,            to: user }
+  - { from: privileged, command: configure terminal, to: config }
+  - { from: config,     command: end,                to: privileged }
+paging:
+  prompt: " --More-- "
+  default_lines: 24
+  disable_commands: ["terminal length 0"]
+unknown_command: "% Invalid input detected at '^' marker."
+variables:
+  version: "15.2(7)E3"
+  model: "WS-C2960X-48FPD-L"
+  serial: { generate: "FOC####@@@@" }   # '#' = digit, '@' = uppercase letter or digit
+commands:
+  - match: show version
+    output: |
+      Cisco IOS Software, C2960X Software, Version {{ version }}, RELEASE SOFTWARE (fc3)
+      {{ hostname }} uptime is 12 weeks, 3 days, 4 hours, 11 minutes
+      Processor board ID {{ serial }}
+      Model number                    : {{ model }}
+  - match: show inventory
+    output: |
+      NAME: "1", DESCR: "{{ model }}"
+      PID: {{ model }}  , VID: V02  , SN: {{ serial }}
+  # Netmiko sends this at login and expects no output.
+  - match: terminal width 511
+    output: ""
