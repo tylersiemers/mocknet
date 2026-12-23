@@ -92,11 +92,6 @@ def test_client_that_never_reads_is_cut_off(client):
     assert b"WS-C2960X-48FPD-L" in stdout.read()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=paramiko.AuthenticationException,
-    reason="russh 0.67 ignores the service request Paramiko repeats for each attempt",
-)
 def test_paramiko_falls_back_from_key_to_password(server, tmp_path):
     """Inventory systems often offer a key before the password."""
     key = tmp_path / "key"

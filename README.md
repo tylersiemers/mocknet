@@ -34,5 +34,4 @@ python3 -m venv .venv
 
 ## Known limitations
 
-- A Paramiko login that is refused a key and then tries a password on the same connection times out, because `russh` 0.67 does not answer Paramiko's repeated service request. Password-only logins work. One client test records this as an expected failure.
 - `transitions`, `paging.prompt` and `paging.default_lines` in a profile are checked but have no effect until milestone 2.

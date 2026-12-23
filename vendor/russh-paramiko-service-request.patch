@@ -1,0 +1,22 @@
+--- a/russh/src/server/encrypted.rs
++++ b/russh/src/server/encrypted.rs
+@@ -105,6 +105,19 @@
+                 }
+                 Ok(())
+             }
++            // Paramiko requests the service again before every attempt.
++            (EncryptedState::WaitingAuthRequest(_), Some((&msg::SERVICE_REQUEST, r))) => {
++                let mut r = map_err!(Decoder::new(r))?;
++                let request = map_err!(String::decode(&mut r))?;
++                map_err!(ensure_end(&r))?;
++                if request == "ssh-userauth" {
++                    server_accept_service(
++                        self.common.config.as_ref().methods.clone(),
++                        &mut enc.write,
++                    )?;
++                }
++                Ok(())
++            }
+             (EncryptedState::WaitingAuthRequest(_), Some((&msg::USERAUTH_REQUEST, r))) => {
+                 let mut r = map_err!(Decoder::new(r))?;
+                 enc.server_read_auth_request(

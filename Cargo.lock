@@ -1377,8 +1377,6 @@ dependencies = [
 [[package]]
 name = "russh"
 version = "0.67.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40833aaf5f9a97e05238fc541e7439389c61588b5b9249bc74bf93e13821b50f"
 dependencies = [
  "aes",
  "aws-lc-rs",
