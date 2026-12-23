@@ -10,9 +10,9 @@ from netmiko import ConnectHandler, NetmikoAuthenticationException
 from conftest import PASSWORD, USERNAME
 
 
-def netmiko(target, password=PASSWORD):
+def netmiko(target, password=PASSWORD, device_type="cisco_ios"):
     return ConnectHandler(
-        device_type="cisco_ios",
+        device_type=device_type,
         host="127.0.0.1",
         port=target.port,
         username=USERNAME,
@@ -31,6 +31,38 @@ def test_netmiko_show_version(server):
         # The session stays in step over several commands.
         assert "PID: WS-C2960X-48FPD-L" in connection.send_command("show inventory")
         assert connection.send_command("show version") == output
+
+
+def test_netmiko_modes_and_long_output(server):
+    with netmiko(server.strict) as connection:
+        output = connection.send_command("show running-config")
+        assert output.endswith("end"), "output was cut short by paging"
+        output = connection.send_config_set(["interface Gi1/0/1", "description x"])
+        assert "sw-strict(config-if)#" in output
+        assert "Invalid input" not in output
+        assert connection.find_prompt() == "sw-strict#"
+        connection.exit_enable_mode()
+        assert connection.find_prompt() == "sw-strict>"
+        connection.enable()
+        assert connection.find_prompt() == "sw-strict#"
+
+
+def test_netmiko_nokia(server):
+    with netmiko(server.nokia, device_type="nokia_sros") as connection:
+        assert connection.base_prompt == "A:admin@pe-1"
+        output = connection.send_command("show system information")
+        assert "System Name            : pe-1" in output
+        assert "A:admin" not in output
+        output = connection.send_command("show port")
+        assert "1/1/c32" in output
+        assert "Press Q" not in output
+        output = connection.send_command('show port | match "Link Up"')
+        assert len(output.split("Link Up")) == 5
+        assert not connection.check_config_mode()
+        connection.config_mode()
+        assert connection.check_config_mode()
+        connection.exit_config_mode()
+        assert not connection.check_config_mode()
 
 
 def test_netmiko_wrong_password(server):

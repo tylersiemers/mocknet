@@ -3,6 +3,7 @@
 use sha2::{Digest, Sha256};
 
 const DIGITS: &[u8] = b"0123456789";
+const HEX_DIGITS: &[u8] = b"0123456789abcdef";
 const DIGITS_AND_LETTERS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /// Keeps `multiplier * device_id` inside a `u128`, since device IDs are 32 bits.
@@ -11,7 +12,7 @@ const MAX_CAPACITY: u128 = 1 << 96;
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PatternError {
     #[error(
-        "pattern {0:?} has no '#' or '@' placeholder, so every device would get the same value"
+        "pattern {0:?} has no '#', '@' or '%' placeholder, so every device would get the same value"
     )]
     NoPlaceholders(String),
     #[error("pattern {0:?} has too many placeholders")]
@@ -24,8 +25,8 @@ pub enum PatternError {
     },
 }
 
-/// A value template: `#` is a digit, `@` is an uppercase letter or digit, and
-/// everything else is literal.
+/// A value template: `#` is a digit, `@` is an uppercase letter or digit, `%` is
+/// a lowercase hexadecimal digit, and everything else is literal.
 ///
 /// Device IDs are mapped to values one-to-one, so two devices can never share a
 /// value, which random or hashed values could not promise.
@@ -51,6 +52,22 @@ impl Pattern {
             text: text.to_owned(),
             capacity,
         })
+    }
+
+    /// Whether some value could come from both patterns.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        let shared = |(a, b): (char, char)| match (alphabet(a), alphabet(b)) {
+            (Some(a), Some(b)) => a.iter().any(|c| b.contains(c)),
+            (Some(set), None) => set.iter().any(|c| char::from(*c) == b),
+            (None, Some(set)) => set.iter().any(|c| char::from(*c) == a),
+            (None, None) => a == b,
+        };
+        self.text.chars().count() == other.text.chars().count()
+            && self.text.chars().zip(other.text.chars()).all(shared)
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     /// Returns the value for a device. The variable name is part of the key so
@@ -106,6 +123,7 @@ fn alphabet(placeholder: char) -> Option<&'static [u8]> {
     match placeholder {
         '#' => Some(DIGITS),
         '@' => Some(DIGITS_AND_LETTERS),
+        '%' => Some(HEX_DIGITS),
         _ => None,
     }
 }
@@ -148,7 +166,7 @@ mod tests {
 
     #[test]
     fn values_are_unique_even_when_every_value_is_used() {
-        for text in ["####", "@@", "#@#"] {
+        for text in ["####", "@@", "#@#", "0%:%%"] {
             let pattern = Pattern::parse(text).unwrap();
             let capacity = u32::try_from(pattern.capacity).unwrap();
             let values: HashSet<_> = (0..capacity)
@@ -164,6 +182,21 @@ mod tests {
         let value = pattern.generate(1, "serial", 1).unwrap();
         assert_ne!(value, pattern.generate(2, "serial", 1).unwrap());
         assert_ne!(value, pattern.generate(1, "asset", 1).unwrap());
+    }
+
+    #[test]
+    fn overlapping_patterns_are_recognized() {
+        let overlap = |a, b| {
+            Pattern::parse(a)
+                .unwrap()
+                .overlaps(&Pattern::parse(b).unwrap())
+        };
+        assert!(overlap("FOC####", "FOC####"));
+        assert!(overlap("FOC####", "FOC1@@@"));
+        assert!(overlap("A#", "@#"));
+        assert!(!overlap("FOC####", "FDO####"));
+        assert!(!overlap("FOC####", "FOC###"));
+        assert!(!overlap("%x", "@y"));
     }
 
     #[test]

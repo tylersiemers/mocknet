@@ -2,10 +2,20 @@
 //!
 //! This crate knows nothing about the network or storage.
 
+mod commands;
 mod device;
+mod filter;
 mod generate;
+mod matcher;
+mod pager;
 mod profile;
+mod session;
+mod template;
 
-pub use device::{Credentials, Device, DeviceError, DeviceSpec, Session, Step};
+pub use commands::CommandSource;
+pub use device::{Credentials, Device, DeviceError, DeviceSpec};
 pub use generate::{Pattern, PatternError};
-pub use profile::{Profile, ProfileError};
+pub use matcher::PatternSource;
+pub use pager::{Key, Pager};
+pub use profile::{Profile, ProfileError, ProfileSource, check_fleet, compile_all};
+pub use session::{Origin, Reply, Session, Step};

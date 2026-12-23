@@ -1,10 +1,14 @@
-//! Devices, and the command-line state of a client logged in to one.
+//! Devices: a shared profile plus each device's own differences.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use minijinja::Value;
+
+use crate::commands::{CommandError, CommandSet, CommandSource};
 use crate::generate::PatternError;
-use crate::profile::{Profile, normalize};
+use crate::profile::{Profile, RESERVED_VARIABLES};
+use crate::template::{TemplateError, end_with_newline};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceError {
@@ -14,8 +18,13 @@ pub enum DeviceError {
         variable: String,
         source: PatternError,
     },
-    #[error("device {hostname:?}: {message}")]
-    Template { hostname: String, message: String },
+    #[error("device {hostname:?}: variable `{variable}` is reserved; MockNet sets it")]
+    ReservedVariable { hostname: String, variable: String },
+    #[error("device {hostname:?}: {source}")]
+    Command {
+        hostname: String,
+        source: CommandError,
+    },
 }
 
 /// What a client must present to log in.
@@ -57,31 +66,71 @@ pub struct DeviceSpec {
     pub id: u32,
     pub hostname: String,
     pub credentials: Credentials,
+    /// Replace the profile's variables, or add new ones.
+    pub variables: BTreeMap<String, String>,
+    /// Take precedence over the profile's commands.
+    pub commands: Vec<CommandSource>,
 }
 
-/// One simulated device: a shared profile plus its own differences.
+/// One simulated device.
 #[derive(Debug)]
 pub struct Device {
     id: u32,
+    hostname: String,
     credentials: Credentials,
     profile: Arc<Profile>,
-    variables: BTreeMap<String, String>,
+    /// Only the variables that differ from the profile's fixed ones.
+    variables: Value,
+    commands: Option<Box<CommandSet>>,
 }
 
 impl Device {
     pub fn new(seed: u64, spec: DeviceSpec, profile: Arc<Profile>) -> Result<Self, DeviceError> {
-        let variables = profile
-            .variables_for(seed, spec.id, &spec.hostname)
-            .map_err(|(variable, source)| DeviceError::Variable {
-                hostname: spec.hostname.clone(),
-                variable,
-                source,
-            })?;
+        let hostname = spec.hostname;
+        for name in RESERVED_VARIABLES {
+            if spec.variables.contains_key(name) {
+                return Err(DeviceError::ReservedVariable {
+                    hostname,
+                    variable: name.to_owned(),
+                });
+            }
+        }
+        let mut variables =
+            profile
+                .values_for(seed, spec.id, &spec.variables)
+                .map_err(|(variable, source)| DeviceError::Variable {
+                    hostname: hostname.clone(),
+                    variable,
+                    source,
+                })?;
+        variables.insert("hostname".into(), hostname.clone());
+        variables.insert("device_id".into(), spec.id.to_string());
+
+        let command_error = |source| DeviceError::Command {
+            hostname: hostname.clone(),
+            source,
+        };
+        // The profile was already tried out with its own variables.
+        if !spec.variables.is_empty() {
+            profile.check(&variables).map_err(command_error)?;
+        }
+        let commands = if spec.commands.is_empty() {
+            None
+        } else {
+            let commands = CommandSet::new(&spec.commands, |mode| profile.has_mode(mode))
+                .map_err(command_error)?;
+            let mut sample = profile.with_fixed(&variables);
+            sample.insert("username".into(), "admin".into());
+            commands.check(&sample).map_err(command_error)?;
+            Some(Box::new(commands))
+        };
         Ok(Self {
             id: spec.id,
+            hostname,
             credentials: spec.credentials,
             profile,
-            variables,
+            variables: Value::from_pairs(variables),
+            commands,
         })
     }
 
@@ -90,7 +139,7 @@ impl Device {
     }
 
     pub fn hostname(&self) -> &str {
-        self.variables.get("hostname").map_or("", String::as_str)
+        &self.hostname
     }
 
     pub fn credentials(&self) -> &Credentials {
@@ -101,140 +150,79 @@ impl Device {
         &self.profile
     }
 
-    fn error(&self, error: &minijinja::Error) -> DeviceError {
-        DeviceError::Template {
-            hostname: self.hostname().to_owned(),
-            message: error.to_string(),
-        }
-    }
-}
-
-/// What the client sees after sending a line.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Step {
-    /// Show this text, which is empty or ends in a newline, then a new prompt.
-    Output(String),
-    /// End the session.
-    Exit,
-}
-
-/// The command-line state of one login.
-#[derive(Debug)]
-pub struct Session {
-    device: Arc<Device>,
-    mode: String,
-}
-
-impl Session {
-    pub fn new(device: Arc<Device>) -> Self {
-        let mode = device.profile.initial_mode().to_owned();
-        Self { device, mode }
+    /// Text to show before login, if the profile has any.
+    pub fn login_banner(&self) -> Option<Result<String, TemplateError>> {
+        let banner = self.profile.login_banner(&self.variables())?;
+        Some(banner.map(end_with_newline))
     }
 
-    pub fn device(&self) -> &Device {
-        &self.device
+    pub(crate) fn commands(&self) -> Option<&CommandSet> {
+        self.commands.as_deref()
     }
 
-    pub fn prompt(&self) -> Result<String, DeviceError> {
-        self.device
-            .profile
-            .prompt(&self.mode, &self.device.variables)
-            .map_err(|e| self.device.error(&e))
+    /// Variable maps for rendering; earlier ones win.
+    pub(crate) fn variables(&self) -> [Value; 2] {
+        [self.variables.clone(), self.profile.fixed_values().clone()]
     }
-
-    /// Resolves one line: the profile first, then built-ins, then the
-    /// profile's unknown-command error.
-    pub fn run(&self, line: &str) -> Result<Step, DeviceError> {
-        let profile = &self.device.profile;
-        let command = normalize(line);
-        let text = if command.is_empty() {
-            String::new()
-        } else if let Some(output) = profile.command_output(&command, &self.device.variables) {
-            output.map_err(|e| self.device.error(&e))?
-        } else if command == "exit" {
-            return Ok(Step::Exit);
-        } else if profile.disables_paging(&command) {
-            String::new()
-        } else {
-            profile.unknown_command().to_owned()
-        };
-        Ok(Step::Output(end_with_newline(text)))
-    }
-}
-
-fn end_with_newline(mut text: String) -> String {
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn session(id: u32, credentials: Credentials) -> Session {
-        let profile = Profile::from_yaml(include_str!("../../../profiles/cisco-ios.yaml")).unwrap();
+    fn device(
+        variables: &[(&str, &str)],
+        commands: &[(&str, &str)],
+    ) -> Result<Device, DeviceError> {
+        let profile = Profile::from_yaml(
+            r#"
+name: test
+vendor: Test
+os: TestOS
+initial_mode: main
+modes: { main: { prompt: "{{ hostname }}>" } }
+unknown_command: ""
+variables: { slots: "4" }
+commands: [{ match: show slots, output: "{{ 12 // (slots | int) }}" }]
+"#,
+        )
+        .unwrap();
         let spec = DeviceSpec {
-            id,
-            hostname: format!("sw-{id}"),
-            credentials,
+            id: 1,
+            hostname: "one".into(),
+            credentials: Credentials::AcceptAny,
+            variables: variables
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+            commands: commands
+                .iter()
+                .map(|(command, output)| CommandSource {
+                    r#match: (*command).into(),
+                    output: (*output).into(),
+                    raw: false,
+                    modes: None,
+                })
+                .collect(),
         };
-        Session::new(Arc::new(Device::new(1, spec, Arc::new(profile)).unwrap()))
-    }
-
-    fn output(session: &Session, line: &str) -> String {
-        match session.run(line).unwrap() {
-            Step::Output(text) => text,
-            Step::Exit => panic!("{line:?} ended the session"),
-        }
+        Device::new(1, spec, Arc::new(profile))
     }
 
     #[test]
-    fn show_version_is_rendered_for_the_device() {
-        let session = session(1, Credentials::AcceptAny);
-        let text = output(&session, "show version");
-        assert!(text.contains("sw-1 uptime is"), "{text}");
-        assert!(text.contains("Processor board ID FOC"), "{text}");
-        assert!(!text.contains("{{"), "{text}");
-        assert!(text.ends_with('\n'));
-    }
-
-    #[test]
-    fn devices_differ_but_are_repeatable() {
-        let text = |id| output(&session(id, Credentials::AcceptAny), "show inventory");
-        assert_eq!(text(1), text(1));
-        assert_ne!(text(1), text(2));
-    }
-
-    #[test]
-    fn whitespace_is_ignored_when_matching() {
-        let session = session(1, Credentials::AcceptAny);
-        assert_eq!(
-            output(&session, "  show \t version "),
-            output(&session, "show version")
+    fn mistakes_are_caught_before_a_client_connects() {
+        assert!(device(&[("extra", "x")], &[("show x", "{{ extra }}")]).is_ok());
+        assert!(matches!(
+            device(&[], &[("show x", "{{ extra }}")]),
+            Err(DeviceError::Command { .. })
+        ));
+        assert!(matches!(
+            device(&[("hostname", "x")], &[]),
+            Err(DeviceError::ReservedVariable { .. })
+        ));
+        assert!(
+            device(&[("slots", "many")], &[]).is_err(),
+            "breaks a profile command"
         );
-    }
-
-    #[test]
-    fn prompt_uses_the_initial_mode() {
-        assert_eq!(
-            session(1, Credentials::AcceptAny).prompt().unwrap(),
-            "sw-1#"
-        );
-    }
-
-    #[test]
-    fn built_ins_and_unknown_commands() {
-        let session = session(1, Credentials::AcceptAny);
-        assert_eq!(output(&session, ""), "");
-        assert_eq!(output(&session, "terminal length 0"), "");
-        assert_eq!(output(&session, "terminal width 511"), "");
-        assert_eq!(
-            output(&session, "show nonsense"),
-            "% Invalid input detected at '^' marker.\n"
-        );
-        assert_eq!(session.run(" exit ").unwrap(), Step::Exit);
     }
 
     #[test]

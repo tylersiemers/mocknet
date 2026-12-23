@@ -8,24 +8,30 @@ use russh::server::{
     Auth, ChannelOpenHandle, Handler, Msg, PublicKeyOffer, Response, Session, VerifiedPublicKey,
 };
 use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::shell;
 
 pub struct Connection {
     device: Arc<Device>,
+    /// Set once logged in.
+    username: String,
 }
 
 impl Connection {
     pub fn new(device: Arc<Device>) -> Self {
-        Self { device }
+        Self {
+            device,
+            username: String::new(),
+        }
     }
 
     /// Logs the attempt, but never the password.
-    fn decide(&self, user: &str, method: &str, accepted: bool) -> Auth {
+    fn decide(&mut self, user: &str, method: &str, accepted: bool) -> Auth {
         let device = self.device.hostname();
         if accepted {
             info!(device, user, method, "login accepted");
+            self.username = user.to_owned();
             Auth::Accept
         } else {
             warn!(device, user, method, "login rejected");
@@ -55,6 +61,17 @@ pub fn login_methods() -> MethodSet {
 
 impl Handler for Connection {
     type Error = russh::Error;
+
+    async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        Ok(match self.device.login_banner() {
+            Some(Ok(text)) => Some(shell::with_crlf(&text)),
+            Some(Err(e)) => {
+                error!(error = %e, "could not render the login banner");
+                None
+            }
+            None => None,
+        })
+    }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         let accepted = self.device.credentials().accepts_password(user, password);
@@ -108,7 +125,7 @@ impl Handler for Connection {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
-        let session = CliSession::new(Arc::clone(&self.device));
+        let session = CliSession::new(Arc::clone(&self.device), &self.username);
         tokio::spawn(shell::serve(channel, session));
         Ok(())
     }

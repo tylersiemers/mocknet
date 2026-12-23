@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import paramiko
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,8 +29,14 @@ class Target:
 class Running:
     strict: Target  # requires USERNAME and PASSWORD
     open: Target  # accepts any credentials
+    nokia: Target
+    mynewos: Target
+    edge: Target  # extends mynewos, with custom commands
     config: Path
     log: Path
+
+    def targets(self):
+        return (self.strict, self.open, self.nokia, self.mynewos, self.edge)
 
 
 def free_ports(count):
@@ -58,10 +65,52 @@ def wait_until_ready(process, ports):
                 time.sleep(0.05)
 
 
+class Terminal:
+    """A Paramiko shell, for tests that care about every byte."""
+
+    def __init__(self, target, rows):
+        self.client = paramiko.SSHClient()
+        self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        self.client.connect(
+            "127.0.0.1",
+            target.port,
+            USERNAME,
+            PASSWORD,
+            look_for_keys=False,
+            allow_agent=False,
+        )
+        self.channel = self.client.invoke_shell(width=80, height=rows)
+        self.channel.settimeout(5)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.client.close()
+
+    def until(self, ending):
+        """Reads until the output ends in `ending`, a string or several."""
+        text = ""
+        while not text.endswith(ending):
+            data = self.channel.recv(65536)
+            assert data, f"the session ended after {text!r}"
+            text += data.decode()
+        return text
+
+    def send(self, text, ending):
+        self.channel.sendall(text.encode())
+        return self.until(ending)
+
+
+@pytest.fixture
+def terminal():
+    return Terminal
+
+
 @pytest.fixture(scope="session")
 def server(tmp_path_factory):
     folder = tmp_path_factory.mktemp("mocknet")
-    strict, any_credentials = free_ports(2)
+    strict, any_credentials, nokia, mynewos, edge = ports = free_ports(5)
     config = folder / "mocknet.yaml"
     config.write_text(
         f"""
@@ -78,15 +127,37 @@ devices:
     port: {any_credentials}
     profile: cisco-ios
     credentials: accept-any
+  - id: 3
+    hostname: pe-1
+    port: {nokia}
+    profile: nokia-sros
+    credentials: {{ username: {USERNAME}, password: {PASSWORD} }}
+  - id: 4
+    hostname: new-1
+    port: {mynewos}
+    profile: mynewos
+    credentials: {{ username: {USERNAME}, password: {PASSWORD} }}
+  - id: 5
+    hostname: edge-1
+    port: {edge}
+    profile: mynewos-edge
+    credentials: {{ username: {USERNAME}, password: {PASSWORD} }}
+    variables: {{ version: "9.9" }}
+    commands:
+      - match: display tunnels
+        output: "none on {{{{ hostname }}}}"
 """
     )
     log = folder / "server.log"
     process = start(config, log)
     try:
-        wait_until_ready(process, [strict, any_credentials])
+        wait_until_ready(process, ports)
         yield Running(
             strict=Target(strict, "sw-strict"),
             open=Target(any_credentials, "sw-open"),
+            nokia=Target(nokia, "pe-1"),
+            mynewos=Target(mynewos, "new-1"),
+            edge=Target(edge, "edge-1"),
             config=config,
             log=log,
         )
