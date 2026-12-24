@@ -1,0 +1,151 @@
+# A fixed-configuration Arista EOS switch with 48 25G ports.
+name: arista-eos
+vendor: Arista
+os: EOS
+ansible_network_os: arista.eos.eos
+ssh_version: OpenSSH_8.7
+initial_mode: privileged
+modes:
+  user:       { prompt: "{{ hostname }}>" }
+  privileged: { prompt: "{{ hostname }}#" }
+  # Configuration lines are accepted without output, and change nothing.
+  config:     { prompt: "{{ hostname }}(config)#", unknown_command: "" }
+  # A real switch names the interface, as in (config-if-Et1)#.
+  config-if:  { prompt: "{{ hostname }}(config-if)#", unknown_command: "" }
+transitions:
+  - { from: user,       command: enable,             to: privileged }
+  - { from: privileged, command: disable,            to: user }
+  - { from: privileged, command: configure terminal, to: config }
+  - { from: privileged, command: configure,          to: config }
+  - { from: [config, config-if], command: { regex: "(?i)int(erface)? .+" }, to: config-if }
+  - { from: [config, config-if], command: end, to: privileged }
+  - { from: config-if, command: exit, to: config }
+  - { from: config,    command: exit, to: privileged }
+logout_commands: [exit, logout, quit]
+paging:
+  prompt: " --More-- "
+  default_lines: 24
+  disable_commands: ["terminal length 0"]
+  length_command: terminal length
+  # Netmiko waits for this.
+  disable_output: Pagination disabled.
+pipes: { include: include, exclude: exclude, begin: begin, section: section, no-more: no-more }
+unknown_command: "% Invalid input"
+variables:
+  version: "4.31.2F"
+  model: "DCS-7050SX3-48YC8"
+  hw_version: "11.00"
+  serial: { generate: "AMK####@@@@" }        # '#' = digit, '@' = uppercase letter or digit
+  psu1_serial: { generate: "AMP####@@@@" }
+  psu2_serial: { generate: "AMQ####@@@@" }
+  mac: { generate: "0200.7%%%.%%%0" }        # '%' = lowercase hex digit
+commands:
+  - match: show version
+    output: |
+      Arista {{ model }}
+      Hardware version: {{ hw_version }}
+      Serial number: {{ serial }}
+      Hardware MAC address: {{ mac }}
+      System MAC address: {{ mac }}
+
+      Software image version: {{ version }}
+      Architecture: x86_64
+      Internal build version: {{ version }}-00000000.mocknet
+      Internal build ID: 00000000-0000-0000-0000-000000000000
+      Image format version: 3.0
+      Image optimization: Default
+
+      Uptime: 12 weeks, 3 days, 4 hours and 11 minutes
+      Total memory: 16000000 kB
+      Free memory: 12000000 kB
+  - match: show hostname
+    output: |
+      Hostname: {{ hostname }}
+      FQDN:     {{ hostname }}.example.net
+  - match: show inventory
+    output: |
+      System information
+        Model                    Description
+        ------------------------ ----------------------------------------------------
+        {{ "%-24s" | format(model) }} 48-port 25G SFP28 switch (simulated)
+
+        HW Version  Serial Number  Mfg Date   Epoch
+        ----------- -------------- ---------- -----
+        {{ "%-11s" | format(hw_version) }} {{ "%-14s" | format(serial) }} 2024-01-15 02.00
+
+      System has 2 power supply slots
+        Slot  Model            Serial Number
+        ----- ---------------- ----------------
+        1     PWR-500AC-F      {{ psu1_serial }}
+        2     PWR-500AC-F      {{ psu2_serial }}
+
+      System has 48 switched transceiver slots
+        Port  Manufacturer     Model            Serial Number    Rev
+        ----- ---------------- ---------------- ---------------- ----
+      {% for port in range(1, 5) %}
+        {{ "%-5d" | format(port) }} MockOptics       25GBASE-SR       {{ "MO%s%02d" | format(serial[3:], port) }}   01
+      {% endfor %}
+  - match: show interfaces status
+    output: |
+      Port       Name   Status       Vlan     Duplex Speed  Type            Flags Encapsulation
+      {% for port in range(1, 49) %}
+      {% if port <= 4 %}
+      {{ "%-10s" | format("Et%d" | format(port)) }}        connected    1        full   25G    25GBASE-SR
+      {% else %}
+      {{ "%-10s" | format("Et%d" | format(port)) }}        notconnect   1        full   25G    Not Present
+      {% endif %}
+      {% endfor %}
+      Ma1               connected    routed   a-full a-1G   10/100/1000
+  - match: show ip interface brief
+    output: |
+      {% set id = device_id | int %}
+                                                                                    Address
+      Interface         IP Address            Status       Protocol          MTU    Owner
+      ----------------- --------------------- ------------ -------------- ---------- -------
+      {{ "%-17s %-21s" | format("Management1", "10.%d.%d.%d/16" | format(id // 65536 % 256, id // 256 % 256, id % 256)) }} up           up                  1500
+  # Abbreviations only work on plain text, so a regex has to allow for them.
+  - match: { regex: "(?i)sh(ow?)? int(erfaces?)? (et|eth|ethernet) ?(?P<port>[1-9]|[1-3][0-9]|4[0-8])" }
+    output: |
+      {% set up = port | int <= 4 %}
+      Ethernet{{ port }} is {{ "up" if up else "down" }}, line protocol is {{ "up (connected)" if up else "down (notconnect)" }}
+        Hardware is Ethernet, address is {{ mac }} (bia {{ mac }})
+        Ethernet MTU 9214 bytes, BW 25000000 kbit
+        Full-duplex, 25Gb/s, auto negotiation: off, uC auto negotiation: off
+        {{ "Up 12 weeks, 3 days, 4 hours, 11 minutes" if up else "Down 12 weeks, 3 days, 4 hours, 11 minutes" }}
+        Loopback Mode : None
+        0 link status changes since last clear
+        Last clearing of "show interface" counters never
+           0 packets input, 0 bytes
+           0 packets output, 0 bytes
+  - match: show running-config
+    output: |
+      ! Command: show running-config
+      ! device: {{ hostname }} ({{ model }}, EOS-{{ version }})
+      !
+      ! boot system flash:/EOS-{{ version }}.swi
+      !
+      no aaa root
+      !
+      transceiver qsfp default-mode 4x10G
+      !
+      hostname {{ hostname }}
+      !
+      spanning-tree mode mstp
+      !
+      {% for port in range(1, 49) %}
+      interface Ethernet{{ port }}
+      !
+      {% endfor %}
+      interface Management1
+         ip address 10.{{ device_id | int // 65536 % 256 }}.{{ device_id | int // 256 % 256 }}.{{ device_id | int % 256 }}/16
+      !
+      no ip routing
+      !
+      end
+  - match: write memory
+    output: Copy completed successfully.
+  - match: copy running-config startup-config
+    output: Copy completed successfully.
+  # Automation libraries send these at login.
+  - match: { regex: "term(inal)? width (?P<width>[0-9]+)" }
+    output: "Width set to {{ width }} columns."
