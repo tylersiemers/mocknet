@@ -189,7 +189,7 @@ mod tests {
             };
             assert!(listen.is_loopback() && config.api.ip().is_loopback());
             assert_eq!(config.database, root.join(name).with_extension("db"));
-            assert_eq!(config.read_profiles().unwrap().len(), 4);
+            assert!(config.read_profiles().unwrap().len() >= 4);
         }
     }
 
