@@ -1,13 +1,14 @@
 # MockNet in IP mode: devices at 10.50.0.1, 10.50.0.2 and so on, all on port 22.
 #
-#   docker compose -f compose.ip-mode.yaml up --build
+#   docker compose -f compose.ip-mode.yaml up
 #
+# Add --build to build the image from this folder instead of downloading it.
 # See docs/docker.md for how clients get to these addresses.
 name: mocknet-ip
 services:
   mocknet:
+    image: ghcr.io/tylersiemers/mocknet
     build: .
-    image: mocknet
     # Only to add the route, which sends the whole network to MockNet.
     user: root
     cap_add: [NET_ADMIN]

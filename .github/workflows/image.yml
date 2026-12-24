@@ -30,7 +30,7 @@ jobs:
         with:
           context: .
           load: true
-          tags: mocknet
+          tags: ${{ env.IMAGE }}
       - run: docker/smoke-test.sh
       # Everything from here on publishes.
       - if: github.event_name == 'push'
@@ -82,3 +82,7 @@ jobs:
             --tag "$IMAGE:latest" --tag "$IMAGE:sha-${GITHUB_SHA::7}" \
             $(printf "$IMAGE@sha256:%s " *)
           docker buildx imagetools inspect "$IMAGE:latest"
+      # As a visitor would, without a login.
+      - run: |
+          docker logout ghcr.io
+          docker pull "$IMAGE:latest"
