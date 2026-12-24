@@ -8,7 +8,7 @@ This is the easiest way to run MockNet. The image contains the server, the web U
 docker compose up --build
 ```
 
-The web UI is at <http://127.0.0.1:8080>, and there are ten devices from port 20000: `ssh -p 20000 admin@127.0.0.1`, password `mocknet`. Only this computer can reach them. The warning at startup that other computers can reach the API is about the inside of the container; `compose.yaml` publishes it to this computer only.
+The web UI is at <http://127.0.0.1:8080>, and there are ten devices from port 20000: `ssh -p 20000 admin@127.0.0.1`, password `mocknet`. Only this computer can reach them. That is also why you can ignore the warning at startup that the API has no login, unless you change the ports in `compose.yaml`.
 
 **More devices:** Docker has to publish every port. [compose.yaml](../compose.yaml) publishes 20000 to 20099, which is enough for 100 devices. For more, name the range:
 
