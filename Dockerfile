@@ -31,7 +31,8 @@ COPY docs docs
 # above.
 RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked -p mocknet-server \
-    && cp target/release/mocknet-server /usr/local/bin/
+    && cp target/release/mocknet-server /usr/local/bin/ \
+    && rm -r target # keeps this layer small, which saves time when it is cached
 
 FROM debian:trixie-slim
 # `ip` is for IP mode, see compose.ip-mode.yaml.
