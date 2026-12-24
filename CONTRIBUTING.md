@@ -40,7 +40,7 @@ This is about what goes into this repository. What you put in the profiles of yo
 
 ## Change a published profile
 
-People have devices that use it, and MockNet updates its built-in profiles. So that their devices stay the same devices, keep the profile's `name` and its `generate` patterns. The check on the pull request refuses changes to them.
+People have devices that use it, and each release [updates the built-in profiles](docs/profiles.md#built-in-profiles-and-updates) they have. So that their devices stay the same devices, keep the profile's `name` and its `generate` patterns. The check on the pull request refuses changes to them. Leave `crates/mocknet-api/migrations/earlier-profiles` alone: it is a record of old versions.
 
 ## Changes to the code
 
