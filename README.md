@@ -1,70 +1,137 @@
 # MockNet
 
-Simulates network devices over SSH for testing inventory and discovery systems. All output is mock data. See [CLAUDE.md](CLAUDE.md) for the full specification.
+MockNet simulates up to 10,000 network devices over SSH on one computer. Use it to test inventory, discovery and automation tools against a large network without owning one.
 
-**Status:** milestone 7. MockNet serves up to 10,000 devices, each on its own port or, on Linux, its own IP address. Profiles and devices are kept in a SQLite database and can be changed in a web UI, through a REST API, or by agents through MCP while clients are connected. Devices can be made slow or unreliable on purpose.
+To an SSH client, each device looks like a separate machine with its own address, hostname, serial number, host key, prompt and command output. All of it is mock data.
 
-- [docs/api.md](docs/api.md): the API, with examples
-- [docs/mcp.md](docs/mcp.md): the MCP server, for agents
-- [AGENTS.md](AGENTS.md): what agents need to know, also as a skill
-- [docs/profiles.md](docs/profiles.md): how to write a profile
-- [docs/faults.md](docs/faults.md): delays, failed logins, dropped sessions and other faults
-- [docs/ip-mode.md](docs/ip-mode.md): one IP address per device
-- [docs/docker.md](docs/docker.md): running in Docker
-- [docs/scale.md](docs/scale.md): measurements
+![The MockNet dashboard: live load, and the commands that no mock data covers](docs/images/dashboard.png)
 
-## Run
+- **Any vendor:** a device type is a YAML [profile](docs/profiles.md), not code. Cisco IOS, Nokia SR OS and an invented vendor, mynewos, are included as examples, each with a small set of commands to build on.
+- **Realistic sessions:** interactive shells and single commands, modes such as `enable` and `configure terminal`, paging, abbreviations such as `sh ver`, and output pipes such as `| include`.
+- **Broken devices on purpose:** [faults](docs/faults.md) add delays, slow output, failed logins, refused connections and dropped sessions. Random faults can be repeated exactly.
+- **Finds the gaps:** the dashboard lists every command that your tool sent and MockNet had no output for, with buttons to add it.
+- **Three ways to control it:** a web UI, a [REST API](docs/api.md), and an [MCP server](docs/mcp.md) for AI agents. Changes apply at once, without dropping sessions.
+- **Two ways to reach devices:** one port per device, or on Linux [one IP address per device](docs/ip-mode.md).
 
-With Docker, `docker compose up --build` is all it takes; see [docs/docker.md](docs/docker.md). Without it, MockNet needs stable Rust 1.89 or later and, to build the web UI, Node.js 22.12 or later.
+MockNet does not forward traffic or run routing protocols, and it has no SNMP, NETCONF or Telnet. It answers commands over SSH, nothing more.
+
+## Quick start
+
+You need Git, stable [Rust](https://rustup.rs) 1.89 or later and, for the web UI, [Node.js](https://nodejs.org) 22.12 or later.
 
 ```sh
-(cd web && npm ci && npm run build)               # again after each update
-cargo run --release -p mocknet-server            # reads ./mocknet.yaml
-ssh -p 20000 admin@127.0.0.1                     # password: mocknet
+git clone https://github.com/tylersiemers/mocknet.git
+cd mocknet
+(cd web && npm ci && npm run build)       # optional: the web UI
+cargo run --release -p mocknet-server
+```
+
+The first build takes a few minutes. Then, in another terminal, log in to a simulated Cisco switch. The password is `mocknet`:
+
+```sh
 ssh -p 20000 admin@127.0.0.1 "show version"
-ssh -p 20001 admin@127.0.0.1                     # Nokia SR OS
-ssh -p 20002 admin@127.0.0.1                     # mynewos, an invented vendor
-ssh -p 20003 admin@127.0.0.1                     # mynewos-edge, with custom commands
 ```
 
-The web UI is at <http://127.0.0.1:8080>. Without the first command, everything but the web UI works.
+```
+Cisco IOS Software, C2960X Software, Version 15.2(7)E3, RELEASE SOFTWARE (fc3)
+sw-lab-00001 uptime is 12 weeks, 3 days, 4 hours, 11 minutes
+Processor board ID FOC1489J3Y9
+Model number                    : WS-C2960X-48FPD-L
+```
 
-- **Dashboard:** live load, and the commands that clients sent but no mock data covers. *To profile* and *To device* add the missing output.
-- **Devices:** search, bulk changes, exports, and a page for each device.
-- **Profiles:** an editor that shows what a device would answer before you save.
-- **Faults:** policies that make devices misbehave, for the fleet, for tags or for single devices.
+Leave out `"show version"` for an interactive session; `exit` ends it. Three more devices are running, with the same password:
 
-The API is at `http://127.0.0.1:8080/api/v1`:
+| Port | Device | Try | Log out with |
+|---|---|---|---|
+| 20001 | Nokia SR OS | `show version` | `logout` |
+| 20002 | mynewos, the invented vendor | `display system` | `bye` |
+| 20003 | mynewos-edge, a variant of mynewos with custom commands of its own | `display tunnels` | `bye` |
+
+The web UI is at <http://127.0.0.1:8080>.
+
+There is also a [Docker setup](docs/docker.md), started with `docker compose up --build`.
+
+### Create more devices
+
+In the web UI, open **Devices** and create as many as you like. Or use the API, here for 1,000 devices, three Cisco for each Nokia:
 
 ```sh
-curl http://127.0.0.1:8080/api/v1/devices
+curl http://127.0.0.1:8080/api/v1/devices/bulk -H 'content-type: application/json' -d '{
+  "count": 1000,
+  "profiles": { "cisco-ios": 3, "nokia-sros": 1 },
+  "hostname": "sw-{n:05}",
+  "tags": ["lab"]
+}'
 ```
 
-Agents can do the same through MCP, for example in Claude Code:
+These devices accept any username and password. Export the list for the tool you are testing, as CSV, JSON or an Ansible inventory:
+
+```sh
+curl "http://127.0.0.1:8080/api/v1/devices/export?format=csv"
+```
+
+To start with 10,000 devices, run `cargo run --release -p mocknet-server mocknet-10k.yaml`. That needs a high limit on open files, and MockNet says so at startup if yours is too low.
+
+### Connect an AI agent
+
+Agents can do everything the API can. In Claude Code, for example:
 
 ```sh
 claude mcp add --transport http mocknet http://127.0.0.1:8080/mcp
 ```
 
-On the first start, MockNet fills the database `mocknet.db` with the profiles in `profiles/` and the devices in `mocknet.yaml`. From then on the database counts, and editing those files changes nothing. To start over, stop MockNet and delete `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
+[docs/mcp.md](docs/mcp.md) covers other clients. [AGENTS.md](AGENTS.md) tells agents how to use MockNet.
 
-Pass another configuration file as the only argument. Set `RUST_LOG=mocknet_ssh=debug` for more logging, including successful logins.
+## Safety
 
-For many similar devices, use a `bulk` section instead of listing them. [mocknet-10k.yaml](mocknet-10k.yaml) defines 10,000 devices this way.
+By default only your own computer can reach MockNet. The web UI, the API and the MCP server have **no login**, so think before you open them to a network. What clients type is only compared with mock data and never executed.
+
+## Configuration
+
+MockNet reads `mocknet.yaml`, or the file you name as its only argument.
+
+On the first start, it fills the database `mocknet.db` with the profiles in `profiles/` and the devices in `mocknet.yaml`. From then on the database counts, and editing those profiles and devices in the files changes nothing. To start over, stop MockNet and delete `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
 
 | Setting | Meaning |
 |---|---|
 | `seed` | Every generated value and host key derives from it. |
 | `listen` | IP address of the devices in port mode. Default `127.0.0.1`. |
 | `ip_mode` | Gives every device its own address instead, for example `{ network: 10.50.0.0/16, port: 22 }`. See [docs/ip-mode.md](docs/ip-mode.md). |
-| `api` | Address and port of the web UI, the API and the MCP server. Default `127.0.0.1:8080`. None of them has a login, so think before opening them to a network. |
+| `api` | Address and port of the web UI, the API and the MCP server. Default `127.0.0.1:8080`. None of them has a login. |
 | `web` | Folder of the built web UI. Default `web/out`. |
 | `advertise` | IP address of the devices in the web UI and in exports, if it is not `listen`. |
 | `database` | Default: the configuration file's name, ending in `.db`. |
 | `max_concurrent_handshakes` | See [docs/scale.md](docs/scale.md#connection-storms). Default 256. |
 | `profiles`, `devices`, `bulk`, `fault_policies` | What a new database starts with. |
 
-## Test
+For many similar devices, use a `bulk` section instead of listing them, as [mocknet-10k.yaml](mocknet-10k.yaml) does. Set `RUST_LOG=mocknet_ssh=debug` for more logging, including successful logins.
+
+## How well it works
+
+On a 4-core, 16 GB Linux virtual machine that also ran the test client, MockNet held 10,000 SSH sessions to 10,000 devices in 0.4 GB of memory. With 5,000 of them sending a command every second, 99 % of the answers arrived within 3 ms. [docs/scale.md](docs/scale.md) has the method and all results.
+
+Automated tests log in with OpenSSH, Paramiko, Netmiko and Scrapli on Linux. Not tested so far:
+
+- Comparison with real Cisco or Nokia devices
+- macOS, and Docker on macOS, Windows or ARM
+- The Docker image exactly as published here: it was tested with a different Linux base image
+- The web UI in Safari and Firefox (it was tested in Chromium)
+- Ansible with Nokia devices (it was tried with Cisco devices only)
+
+### Known limitations
+
+- Configuration commands are accepted but change nothing.
+- `enable` never asks for a password.
+- Tab completion and `?` help are not simulated.
+- A session that is idle for 10 minutes is closed.
+- Paging counts lines of output, not rows after wrapping.
+- The Nokia profile simulates the MD-CLI, and only its root context.
+
+## Development
+
+[CLAUDE.md](CLAUDE.md) is the original specification, with the design rules and what is out of scope.
+
+Run these checks after a change:
 
 ```sh
 cargo fmt --check
@@ -86,17 +153,16 @@ npx playwright install chromium                  # once
 npm run e2e
 ```
 
-## Work on the web UI
+### Work on the web UI
 
 Start MockNet, then run `npm run dev` in `web/` and open <http://localhost:3000>. It passes API requests on to `http://127.0.0.1:8080`, or to the address in `MOCKNET_API`.
 
 After a change to the API, `npm run types` writes `web/openapi.json` and the TypeScript types that are generated from it. A Rust test fails until that is done.
 
-## Known limitations
+## License
 
-- Configuration commands are accepted but change nothing.
-- `enable` never asks for a password.
-- Tab completion and `?` help are not simulated.
-- A session that is idle for 10 minutes is closed.
-- Paging counts lines of output, not rows after wrapping.
-- The Nokia profile simulates the MD-CLI, and only its root context.
+MockNet is available under the [MIT License](LICENSE).
+
+`vendor/russh` is a copy of the [russh](https://github.com/Eugeny/russh) SSH library with one fix. It is not covered by that license but by its own, the [Apache License 2.0](vendor/russh/LICENSE). [vendor/README.md](vendor/README.md) says what was changed.
+
+Cisco, Nokia and other product names belong to their owners. MockNet is not affiliated with them.

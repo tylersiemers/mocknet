@@ -4,7 +4,8 @@
     "title": "MockNet",
     "description": "Manage simulated network devices and watch what clients do with them.",
     "license": {
-      "name": ""
+      "name": "MIT",
+      "identifier": "MIT"
     },
     "version": "0.1.0"
   },
