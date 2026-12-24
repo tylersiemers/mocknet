@@ -80,13 +80,14 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
         );
     }
     let live = Live::start(Arc::clone(&fleet), Arc::clone(&activity));
-    let api = mocknet_api::router(ApiState {
+    let state = ApiState {
         fleet,
         activity,
         live,
         address,
-    });
-    info!(devices, api = %format_args!("http://{}", config.api), "ready");
+    };
+    let api = mocknet_api::router(state, &config.web);
+    info!(devices, "ready: open http://{}", config.api);
     tokio::select! {
         result = axum::serve(api_listener, api) => result?,
         result = tokio::signal::ctrl_c() => {

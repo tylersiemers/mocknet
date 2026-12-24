@@ -11,11 +11,17 @@ A change is checked in full, then stored, then applied. If any part of it is not
 | `GET /devices` | List, with `search`, `profile`, `tag`, `enabled`, `sort`, `descending`, `offset` and `limit` |
 | `POST /devices` | Create one |
 | `POST /devices/bulk` | Create many |
+| `GET /devices/ids` | Only the IDs, with the same filters as the list |
+| `PATCH /devices` | Enable, disable or tag many, given their `ids` |
+| `POST /devices/delete` | Delete many, given their `ids` |
 | `DELETE /devices` | Delete all that match `search`, `profile`, `tag` or `enabled` |
 | `GET`, `PATCH`, `DELETE /devices/{id}` | Read, change or delete one |
 | `GET`, `PUT`, `POST /devices/{id}/commands` | Read, replace or add custom commands |
+| `GET /devices/{id}/effective-commands` | List custom and inherited commands, and which ones another overrides |
+| `GET /devices/{id}/activity` | The last 20 logins and commands |
 | `POST /devices/{id}/preview` | Show what the device would answer |
 | `GET /devices/export` | Export as `format=csv`, `json` or `ansible`, with the same filters as the list |
+| `GET /tags` | Tags in use, with how many devices have them |
 
 ```sh
 API=http://127.0.0.1:8080/api/v1
@@ -77,6 +83,7 @@ A database that was filled before this setting existed does not have it. Add it 
 | `POST /profiles` | Create or import |
 | `GET`, `PUT`, `DELETE /profiles/{name}` | Read, replace or delete one |
 | `GET /profiles/{name}/yaml` | Export |
+| `POST /profiles/preview` | Check an unsaved profile and show what a device of it would answer |
 
 `POST` and `PUT` take JSON or, with `content-type: application/yaml`, a profile as described in [profiles.md](profiles.md). YAML keeps its comments. A change is refused if it would break a device or a child profile.
 
@@ -90,8 +97,9 @@ curl -X POST $API/profiles -H 'content-type: application/yaml' --data-binary @my
 |---|---|
 | `GET /events` | Server-Sent Events: one `update` per second with metrics and at most 50 session events |
 | `GET /metrics` | The metrics of the latest update |
+| `GET /metrics/history` | The metrics of the last five minutes |
 | `GET /commands/top` | Most-used commands |
-| `GET`, `DELETE /commands/unmatched` | Commands that got an unknown-command error, or forget them |
+| `GET`, `DELETE /commands/unmatched` | Commands that got an unknown-command error, or forget them. With `profile` and `command`, forget one |
 
 `http://127.0.0.1:8080/metrics`, without `/api/v1`, has metrics for Prometheus.
 

@@ -502,6 +502,11 @@ impl Profile {
         &self.initial_mode
     }
 
+    /// Names of all modes, inherited ones included.
+    pub fn modes(&self) -> impl Iterator<Item = &str> {
+        self.source.modes.keys().map(String::as_str)
+    }
+
     pub(crate) fn has_mode(&self, mode: &str) -> bool {
         self.source.modes.contains_key(mode)
     }

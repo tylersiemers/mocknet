@@ -1,6 +1,6 @@
 //! What clients do: counters, response times, and which commands they send.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,8 +22,12 @@ const MAX_COMMAND_LENGTH: usize = 200;
 const MAX_USERNAME_LENGTH: usize = 64;
 /// Session events to keep until the next live update.
 const MAX_SESSION_EVENTS: usize = 50;
+/// What to remember of each device.
+const MAX_DEVICE_ACTIVITY: usize = 20;
+/// Devices are spread over this many locks, so that sessions rarely wait.
+const SHARDS: usize = 64;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Activity {
     connections_open: AtomicI64,
     sessions_active: AtomicI64,
@@ -37,6 +41,28 @@ pub struct Activity {
     top: Mutex<CommandTable>,
     missing: Mutex<CommandTable>,
     sessions: Mutex<SessionEvents>,
+    devices: [Mutex<HashMap<u32, VecDeque<DeviceActivity>>>; SHARDS],
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self {
+            connections_open: AtomicI64::default(),
+            sessions_active: AtomicI64::default(),
+            connections: AtomicU64::default(),
+            logins: AtomicU64::default(),
+            login_failures: AtomicU64::default(),
+            commands: AtomicU64::default(),
+            unmatched: AtomicU64::default(),
+            response_times: Default::default(),
+            response_microseconds: AtomicU64::default(),
+            top: Mutex::default(),
+            missing: Mutex::default(),
+            sessions: Mutex::default(),
+            // Arrays this long have no default of their own.
+            devices: std::array::from_fn(|_| Mutex::default()),
+        }
+    }
 }
 
 /// Counters since the server started, and gauges, at one moment.
@@ -96,6 +122,27 @@ pub struct SessionEvents {
     pub omitted: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceActivityKind {
+    LoggedIn,
+    LoginFailed,
+    LoggedOut,
+    Command,
+    /// A command that got the unknown-command error.
+    UnmatchedCommand,
+}
+
+/// Something a client did on one device.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DeviceActivity {
+    /// Unix time in milliseconds.
+    pub time_ms: u64,
+    pub kind: DeviceActivityKind,
+    /// The command, or the username and address of the client.
+    pub text: String,
+}
+
 impl Activity {
     pub fn totals(&self) -> Totals {
         Totals {
@@ -126,6 +173,48 @@ impl Activity {
         *lock(&self.missing) = CommandTable::default();
     }
 
+    /// Forgets one unmatched command of one profile.
+    pub fn forget_unmatched_command(&self, profile: &str, command: &str) {
+        lock(&self.missing).remove(profile, command);
+    }
+
+    /// What clients last did on a device, newest first.
+    pub fn device_activity(&self, id: u32) -> Vec<DeviceActivity> {
+        let devices = lock(self.shard(id));
+        let activity = devices.get(&id).into_iter().flatten();
+        activity.rev().cloned().collect()
+    }
+
+    /// How many devices have activity to remember.
+    pub fn devices_seen(&self) -> usize {
+        self.devices.iter().map(|shard| lock(shard).len()).sum()
+    }
+
+    /// Frees the memory of deleted devices.
+    pub fn forget_devices_except(&self, ids: &HashSet<u32>) {
+        for shard in &self.devices {
+            lock(shard).retain(|id, _| ids.contains(id));
+        }
+    }
+
+    fn shard(&self, id: u32) -> &Mutex<HashMap<u32, VecDeque<DeviceActivity>>> {
+        &self.devices[id as usize % SHARDS]
+    }
+
+    fn device_event(&self, id: u32, kind: DeviceActivityKind, text: String) {
+        let time_ms = now_ms();
+        let mut devices = lock(self.shard(id));
+        let activity = devices.entry(id).or_default();
+        if activity.len() == MAX_DEVICE_ACTIVITY {
+            activity.pop_front();
+        }
+        activity.push_back(DeviceActivity {
+            time_ms,
+            kind,
+            text,
+        });
+    }
+
     /// Removes and returns what happened since the last call.
     pub fn take_session_events(&self) -> SessionEvents {
         std::mem::take(&mut *lock(&self.sessions))
@@ -141,6 +230,13 @@ impl Activity {
             username: printable.take(MAX_USERNAME_LENGTH).collect(),
             client: login.client.to_string(),
         };
+        let device_kind = match kind {
+            SessionEventKind::LoggedIn => DeviceActivityKind::LoggedIn,
+            SessionEventKind::LoginFailed => DeviceActivityKind::LoginFailed,
+            SessionEventKind::LoggedOut => DeviceActivityKind::LoggedOut,
+        };
+        let text = format!("{} from {}", event.username, event.client);
+        self.device_event(event.device_id, device_kind, text);
         let mut sessions = lock(&self.sessions);
         if sessions.events.len() == MAX_SESSION_EVENTS {
             sessions.events.pop_front();
@@ -193,6 +289,12 @@ impl Observer for Activity {
             self.unmatched.fetch_add(1, Relaxed);
             lock(&self.missing).add(&text, command);
         }
+        let kind = if command.unmatched {
+            DeviceActivityKind::UnmatchedCommand
+        } else {
+            DeviceActivityKind::Command
+        };
+        self.device_event(command.device.id(), kind, text);
     }
 }
 
@@ -246,6 +348,13 @@ impl CommandTable {
         // Making room for many at once keeps the cost of each command low.
         if self.size > 2 * MAX_COMMANDS {
             self.shrink();
+        }
+    }
+
+    fn remove(&mut self, profile: &str, command: &str) {
+        let commands = self.counts.get_mut(profile);
+        if commands.and_then(|c| c.remove(command)).is_some() {
+            self.size -= 1;
         }
     }
 
@@ -370,5 +479,28 @@ mod tests {
         assert_eq!((taken.events.len(), taken.omitted), (50, 10));
         assert_eq!(taken.events[49].username, "user59");
         assert_eq!(activity.take_session_events().events.len(), 0);
+    }
+
+    #[test]
+    fn a_device_remembers_only_what_happened_last() {
+        let (activity, device) = (Activity::default(), device());
+        for i in 0..30 {
+            send(&activity, &device, &format!("show {i}"), 1);
+        }
+        let recent = activity.device_activity(1);
+        assert_eq!(recent.len(), MAX_DEVICE_ACTIVITY);
+        assert_eq!(recent[0].text, "show 29");
+        assert_eq!(recent[0].kind, DeviceActivityKind::UnmatchedCommand);
+        assert_eq!(activity.device_activity(2).len(), 0);
+
+        activity.forget_unmatched_command("p", "show 1");
+        activity.forget_unmatched_command("p", "never sent");
+        let left = activity.unmatched_commands(100);
+        assert_eq!(left.len(), 29);
+        assert!(left.iter().all(|row| row.command != "show 1"));
+
+        assert_eq!(activity.devices_seen(), 1);
+        activity.forget_devices_except(&HashSet::new());
+        assert_eq!(activity.devices_seen(), 0);
     }
 }

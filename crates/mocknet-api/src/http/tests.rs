@@ -59,12 +59,13 @@ impl Api {
         let limit = FileLimit::raise().unwrap();
         let fleet = Fleet::start(1, server, limit, store, contents, new);
         let fleet = fleet.await.unwrap();
-        let router = router(ApiState {
+        let state = ApiState {
             fleet: Arc::clone(&fleet),
             live: Live::start(Arc::clone(&fleet), Arc::clone(&activity)),
             activity,
             address,
-        });
+        };
+        let router = router(state, FilePath::new("no web UI"));
         Self { router, fleet }
     }
 
@@ -584,7 +585,169 @@ async fn the_openapi_description_is_complete() {
         let name = reference.split('"').next().unwrap();
         assert!(!document["components"]["schemas"][name].is_null(), "{name}");
     }
+    // Two operations with one ID would get each other's types.
+    let mut ids = std::collections::HashSet::new();
+    for operation in paths.values().flat_map(|path| path.as_object().unwrap()) {
+        let id = operation.1["operationId"].as_str().unwrap();
+        assert!(ids.insert(id), "{id}");
+    }
     let (status, answer) = api.call("GET", "/nothing", Value::Null).await;
     assert_eq!(status, 404);
     assert!(error(&answer).contains("openapi.json"));
+}
+
+/// The web UI's types are generated from this file.
+#[test]
+fn the_committed_openapi_description_is_current() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/openapi.json");
+    let committed: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let current = serde_json::to_value(openapi()).unwrap();
+    assert!(committed == current, "run `npm run types` in web/");
+}
+
+#[tokio::test]
+async fn many_devices_are_changed_at_once_or_not_at_all() {
+    let api = Api::new().await;
+    let ports = [free_port(), free_port(), free_port()];
+    for (name, port) in ["one", "two", "three"].iter().zip(ports) {
+        api.device(json!({ "hostname": name, "profile": "base", "port": port, "tags": ["old"] }))
+            .await;
+    }
+    let ids = api.get("/devices/ids?search=o").await;
+    assert_eq!(ids, json!([1, 2, 3]), "the tag matches too");
+
+    let off =
+        json!({ "ids": [1, 2, 2], "enabled": false, "add_tags": ["off"], "remove_tags": ["old"] });
+    let (status, answer) = api.call("PATCH", "/devices", off).await;
+    assert_eq!((status, &answer["updated"]), (200, &json!(2)));
+    assert!(!listens(ports[0]).await && !listens(ports[1]).await);
+    assert!(listens(ports[2]).await);
+    assert_eq!(api.get("/devices/ids?tag=off").await, json!([1, 2]));
+    assert_eq!(
+        api.get("/tags").await,
+        json!([{ "tag": "off", "devices": 2 }, { "tag": "old", "devices": 1 }])
+    );
+
+    // Another program took a port in the meantime.
+    let blocker = std::net::TcpListener::bind(("127.0.0.1", ports[1])).unwrap();
+    let on = json!({ "ids": [1, 2], "enabled": true });
+    assert_eq!(api.call("PATCH", "/devices", on.clone()).await.0, 409);
+    assert!(!listens(ports[0]).await);
+    assert_eq!(api.get("/devices/ids?enabled=true").await, json!([3]));
+    drop(blocker);
+    assert_eq!(api.call("PATCH", "/devices", on).await.0, 200);
+    assert!(listens(ports[0]).await && listens(ports[1]).await);
+
+    let wrong = json!({ "ids": [1, 9], "enabled": false });
+    assert_eq!(api.call("PATCH", "/devices", wrong).await.0, 404);
+    assert!(listens(ports[0]).await);
+    let wrong = json!({ "ids": [1, 9] });
+    assert_eq!(api.call("POST", "/devices/delete", wrong).await.0, 404);
+    let (status, answer) = api
+        .call("POST", "/devices/delete", json!({ "ids": [1, 3] }))
+        .await;
+    assert_eq!((status, &answer["deleted"]), (200, &json!(2)));
+    assert_eq!(api.get("/devices/ids").await, json!([2]));
+}
+
+#[tokio::test]
+async fn overridden_commands_are_marked() {
+    let api = Api::new().await;
+    let child = "{ name: child, extends: base, os: ChildOS, commands: [{ match: show color, output: x, modes: [admin] }] }";
+    assert_eq!(api.yaml("PUT", "/profiles/child", child).await.0, 200);
+    api.device(json!({
+        "hostname": "one", "profile": "child", "port": free_port(),
+        // An abbreviation of this in a nearer level wins.
+        "commands": [{ "match": "show versions", "output": "mine" }],
+    }))
+    .await;
+    let commands = api.get("/devices/1/effective-commands").await;
+    let rows: Vec<_> = commands.as_array().unwrap().iter().collect();
+    let row = |i: usize| {
+        let row = rows[i];
+        (
+            row["command"]["match"].as_str().unwrap(),
+            row["profile"].as_str(),
+            row["overridden"].as_bool().unwrap(),
+        )
+    };
+    assert_eq!(rows.len(), 4);
+    assert_eq!(row(0), ("show versions", None, false));
+    assert_eq!(row(1), ("show color", Some("child"), false));
+    assert_eq!(row(2), ("show version", Some("base"), true));
+    assert_eq!(rows[2]["overridden_by"], Value::Null);
+    // The child's works in another mode.
+    assert_eq!(row(3), ("show color", Some("base"), false));
+}
+
+#[tokio::test]
+async fn unsaved_profiles_can_be_tried() {
+    let api = Api::new().await;
+    api.device(json!({
+        "hostname": "one", "profile": "base", "port": free_port(),
+        "variables": { "color": "green" },
+        "commands": [{ "match": "show version", "output": "custom" }],
+    }))
+    .await;
+    let preview = async |yaml: &str, device: Value, command: &str| {
+        let body = json!({ "yaml": yaml, "device_id": device, "command": command });
+        api.call("POST", "/profiles/preview", body).await
+    };
+    let draft = BASE.replace("version 1", "version 2 of {{ hostname }}");
+    let (status, answer) = preview(&draft, json!(1), "show version").await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(
+        answer["output"]
+            .as_str()
+            .unwrap()
+            .starts_with("version 2 of one, S"),
+        "{answer}"
+    );
+    assert_eq!(answer["modes"], json!(["admin", "user"]));
+    let (_, answer) = preview(&draft, json!(1), "show color").await;
+    assert_eq!(answer["output"], "green\n");
+    let draft = "{ name: new, extends: base }";
+    let (_, answer) = preview(draft, Value::Null, "show color").await;
+    assert_eq!(
+        (&answer["output"], &answer["profile"]),
+        (&json!("red\n"), &json!("base"))
+    );
+
+    let (status, answer) = preview("{ name: new, extends: nobody }", Value::Null, "x").await;
+    assert_eq!(status, 422);
+    assert!(error(&answer).contains("nobody"));
+    assert_eq!(preview(draft, json!(9), "x").await.0, 404);
+    assert_eq!(api.get("/profiles").await.as_array().unwrap().len(), 2);
+    assert!(api.output(1, "show version").await.starts_with("custom"));
+}
+
+#[tokio::test]
+async fn the_web_ui_is_served_next_to_the_api() {
+    let folder = tempfile::tempdir().unwrap();
+    let web = web::router(folder.path());
+    let get = async |path: &str| {
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        let response = web.clone().oneshot(request).await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+        let text = String::from_utf8(body.await.unwrap().into()).unwrap();
+        (status.as_u16(), headers, text)
+    };
+    let (status, _, text) = get("/").await;
+    assert_eq!(status, 404);
+    assert!(text.contains("npm run build"), "{text}");
+
+    std::fs::write(folder.path().join("index.html"), "home").unwrap();
+    std::fs::write(folder.path().join("404.html"), "lost").unwrap();
+    std::fs::create_dir(folder.path().join("devices")).unwrap();
+    std::fs::write(folder.path().join("devices/index.html"), "devices").unwrap();
+    let (status, headers, text) = get("/").await;
+    assert_eq!((status, text.as_str()), (200, "home"));
+    assert_eq!(headers["cache-control"], "no-cache");
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert_eq!(get("/devices/?id=1").await.2, "devices");
+    let (status, _, text) = get("/nothing").await;
+    assert_eq!((status, text.as_str()), (404, "lost"));
+    let (status, _, text) = get("/%2e%2e/Cargo.toml").await;
+    assert_eq!((status, text.as_str()), (404, "lost"));
 }

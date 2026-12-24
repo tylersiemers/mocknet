@@ -5,11 +5,13 @@ mod error;
 mod export;
 mod live;
 mod profiles;
+mod web;
 
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 
-use axum::routing::get;
+use axum::routing::{any, get};
 use axum::{Json, Router};
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
@@ -40,11 +42,16 @@ fn routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(profiles::list, profiles::create))
         .routes(routes!(profiles::read, profiles::replace, profiles::delete))
         .routes(routes!(profiles::export))
+        .routes(routes!(profiles::preview))
         .routes(routes!(
             devices::list,
             devices::create,
+            devices::update_many,
             devices::delete_matching
         ))
+        .routes(routes!(devices::ids))
+        .routes(routes!(devices::delete_many))
+        .routes(routes!(devices::tags))
         .routes(routes!(devices::create_bulk))
         .routes(routes!(export::devices))
         .routes(routes!(devices::read, devices::update, devices::delete))
@@ -53,9 +60,12 @@ fn routes() -> OpenApiRouter<ApiState> {
             devices::replace_commands,
             devices::add_command
         ))
+        .routes(routes!(devices::effective_commands))
+        .routes(routes!(devices::activity))
         .routes(routes!(devices::preview))
         .routes(routes!(live::events))
         .routes(routes!(live::current))
+        .routes(routes!(live::history))
         .routes(routes!(live::top_commands))
         .routes(routes!(
             live::unmatched_commands,
@@ -71,7 +81,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     routes().split_for_parts().1
 }
 
-pub fn router(state: ApiState) -> Router {
+/// The API and, from the folder `web`, the web UI.
+pub fn router(state: ApiState, web: &Path) -> Router {
     let (router, document) = routes().split_for_parts();
     let document = Arc::new(document);
     router
@@ -79,8 +90,9 @@ pub fn router(state: ApiState) -> Router {
             "/api/v1/openapi.json",
             get(async move || Json(document.as_ref().clone())),
         )
-        .fallback(async || error::ApiError::no_route())
+        .route("/api/{*path}", any(async || error::ApiError::no_route()))
         .with_state(state)
+        .merge(web::router(web))
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! Live updates: one summary per second, however many clients or devices.
 
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,6 +14,8 @@ use crate::fleet::Fleet;
 const INTERVAL: Duration = Duration::from_secs(1);
 /// Updates a slow client can fall behind before it misses some.
 const BACKLOG: usize = 8;
+/// Seconds of metrics to keep, so that charts do not start empty.
+const HISTORY: usize = 300;
 
 /// Load over the last second.
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
@@ -43,6 +46,8 @@ pub struct Update {
 pub struct Live {
     updates: broadcast::Sender<Arc<Update>>,
     latest: RwLock<Arc<Update>>,
+    /// Oldest first.
+    history: RwLock<VecDeque<Metrics>>,
 }
 
 impl Live {
@@ -51,6 +56,7 @@ impl Live {
         let live = Arc::new(Self {
             updates: broadcast::Sender::new(BACKLOG),
             latest: RwLock::default(),
+            history: RwLock::default(),
         });
         let weak = Arc::downgrade(&live);
         tokio::spawn(async move {
@@ -64,10 +70,15 @@ impl Live {
                 then = Instant::now();
                 let mut metrics = metrics(&before, &now, elapsed);
                 before = now;
-                for entry in fleet.devices() {
-                    metrics.devices += 1;
-                    metrics.devices_enabled += usize::from(entry.record.enabled);
+                let devices = fleet.devices();
+                metrics.devices = devices.len();
+                let enabled = devices.iter().filter(|entry| entry.record.enabled);
+                metrics.devices_enabled = enabled.count();
+                if activity.devices_seen() > devices.len() {
+                    let ids: HashSet<u32> = devices.iter().map(|entry| entry.record.id).collect();
+                    activity.forget_devices_except(&ids);
                 }
+                live.remember(metrics.clone());
                 let sessions = activity.take_session_events();
                 let update = Arc::new(Update { metrics, sessions });
                 *live.latest.write().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&update);
@@ -80,6 +91,20 @@ impl Live {
 
     pub fn latest(&self) -> Arc<Update> {
         Arc::clone(&self.latest.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The metrics of the last five minutes, oldest first.
+    pub fn history(&self) -> Vec<Metrics> {
+        let history = self.history.read().unwrap_or_else(PoisonError::into_inner);
+        history.iter().cloned().collect()
+    }
+
+    fn remember(&self, metrics: Metrics) {
+        let mut history = self.history.write().unwrap_or_else(PoisonError::into_inner);
+        if history.len() == HISTORY {
+            history.pop_front();
+        }
+        history.push_back(metrics);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Update>> {
