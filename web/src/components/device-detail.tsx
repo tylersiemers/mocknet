@@ -11,6 +11,7 @@ import type {
   DeviceDetail as Device,
   EffectiveCommand,
 } from "@/lib/api/client";
+import { describeFaults } from "@/lib/faults";
 import { ago, isRegex, modesText, patternText, sshCommand, words } from "@/lib/format";
 import {
   addDeviceCommand,
@@ -21,11 +22,12 @@ import {
   useDeviceActivity,
   useDevicePreview,
   useEffectiveCommands,
+  useIpMode,
   useProfileChain,
 } from "@/lib/queries";
 
 import { CommandDialog } from "./command-dialog";
-import { CredentialFields, PortField, ProfileSelect, TagsField } from "./device-fields";
+import { AddressField, CredentialFields, ProfileSelect, TagsField } from "./device-fields";
 import { Terminal } from "./terminal";
 import {
   Badge,
@@ -46,7 +48,9 @@ import {
 
 function Settings({ device, onClose }: { device: Device; onClose: () => void }) {
   const [hostname, setHostname] = useState(device.hostname);
-  const [port, setPort] = useState(String(device.port));
+  const ipMode = useIpMode();
+  const [typed, setTyped] = useState<string>();
+  const address = typed ?? (ipMode ? device.address : String(device.port));
   const [profile, setProfile] = useState(device.profile);
   const [credentials, setCredentials] = useState(device.credentials);
   const [tags, setTags] = useState(device.tags.join(" "));
@@ -58,7 +62,7 @@ function Settings({ device, onClose }: { device: Device; onClose: () => void }) 
     event.preventDefault();
     const update = {
       hostname: hostname.trim(),
-      port: Number(port),
+      ...(ipMode ? { address } : { port: Number(address) }),
       profile,
       credentials,
       tags: words(tags),
@@ -76,7 +80,7 @@ function Settings({ device, onClose }: { device: Device; onClose: () => void }) 
             onChange={(event) => setHostname(event.target.value)}
           />
         </Field>
-        <PortField label="Port" required value={port} onChange={setPort} />
+        <AddressField required value={address} onChange={setTyped} />
         <Field label="Profile">
           <ProfileSelect value={profile} onChange={setProfile} />
         </Field>
@@ -144,6 +148,30 @@ function Connection({ device }: { device: Device }) {
           </dd>
         </dl>
       </div>
+    </Card>
+  );
+}
+
+function DeviceFaults({ device: { faults } }: { device: Device }) {
+  const rows = describeFaults(faults.faults);
+  // Without any, the page of an ordinary device needs no extra card.
+  if (rows.length === 0) return null;
+  return (
+    <Card title="Faults" note="What fault policies do to this device">
+      <table className="w-full">
+        <tbody>
+          {rows.map(({ setting, text }) => (
+            <tr key={setting} className="border-b border-line last:border-0">
+              <td className={`${CELL} pl-4`}>{text}</td>
+              <td className={`${CELL} pr-4 text-right`}>
+                <Link href="/faults/" className="text-accent hover:underline">
+                  {faults.from[setting]}
+                </Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </Card>
   );
 }
@@ -448,6 +476,7 @@ const KINDS: Record<
   logged_out: { text: "Logout", tone: "neutral" },
   command: { text: "Command", tone: "neutral" },
   unmatched_command: { text: "Unmatched", tone: "warn" },
+  fault: { text: "Fault", tone: "warn" },
 };
 
 function Activity({ id }: { id: number }) {
@@ -497,6 +526,7 @@ function Loaded({ device }: { device: Device }) {
             ) : (
               <Badge tone="warn">Disabled</Badge>
             )}
+            {device.has_faults && <Badge tone="warn">Faults</Badge>}
           </span>
         }
       >
@@ -512,6 +542,7 @@ function Loaded({ device }: { device: Device }) {
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <div className="min-w-0 space-y-4">
           <Connection device={device} />
+          <DeviceFaults device={device} />
           <TryIt device={device} />
           <Activity id={device.id} />
         </div>

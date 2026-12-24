@@ -4,9 +4,9 @@ import { type FormEvent, useState } from "react";
 
 import type { Credentials } from "@/lib/api/client";
 import { placeholders, plural, words } from "@/lib/format";
-import { createDevice, createDevices, useChange } from "@/lib/queries";
+import { createDevice, createDevices, useChange, useIpMode } from "@/lib/queries";
 
-import { CredentialFields, PortField, ProfileSelect, TagsField } from "./device-fields";
+import { AddressField, CredentialFields, ProfileSelect, TagsField } from "./device-fields";
 import { Button, Dialog, Failure, Field, Input } from "./ui";
 
 type Done = (message: string) => void;
@@ -35,7 +35,8 @@ function ManyDevices({ onDone, onClose }: { onDone: Done; onClose: () => void })
   const [mix, setMix] = useState([{ profile: "", share: "1" }]);
   const [hostname, setHostname] = useState("sw-{site}-{n:05}");
   const [values, setValues] = useState<Record<string, string>>({ site: "ams, fra" });
-  const [port, setPort] = useState("");
+  const [address, setAddress] = useState("");
+  const ipMode = useIpMode();
   const [tags, setTags] = useState("");
   const [credentials, setCredentials] = useState<Credentials>({
     username: "admin",
@@ -61,13 +62,16 @@ function ManyDevices({ onDone, onClose }: { onDone: Done; onClose: () => void })
       placeholders: Object.fromEntries(
         names.map((name) => [name, words(values[name] ?? "")]),
       ),
-      first_port: port ? Number(port) : undefined,
+      ...(address && (ipMode ? { first_address: address } : { first_port: Number(address) })),
       tags: words(tags),
       credentials,
     };
     create.mutate(body, {
-      onSuccess: ({ created, first_port, last_port }) => {
-        onDone(`${plural(created, "device")} created on ports ${first_port} to ${last_port}.`);
+      onSuccess: ({ created, ...at }) => {
+        const range = ipMode
+          ? `at ${at.first_address} to ${at.last_address}`
+          : `on ports ${at.first_port} to ${at.last_port}`;
+        onDone(`${plural(created, "device")} created ${range}.`);
         onClose();
       },
     });
@@ -85,7 +89,7 @@ function ManyDevices({ onDone, onClose }: { onDone: Done; onClose: () => void })
             onChange={(event) => setCount(event.target.value)}
           />
         </Field>
-        <PortField label="First port" value={port} onChange={setPort} />
+        <AddressField first value={address} onChange={setAddress} />
       </div>
       <fieldset className="space-y-2">
         <legend className="mb-1 font-medium">Profiles</legend>
@@ -160,7 +164,8 @@ function ManyDevices({ onDone, onClose }: { onDone: Done; onClose: () => void })
 function OneDevice({ onDone, onClose }: { onDone: Done; onClose: () => void }) {
   const [hostname, setHostname] = useState("");
   const [profile, setProfile] = useState("");
-  const [port, setPort] = useState("");
+  const [address, setAddress] = useState("");
+  const ipMode = useIpMode();
   const [tags, setTags] = useState("");
   const [credentials, setCredentials] = useState<Credentials>({
     username: "admin",
@@ -172,13 +177,14 @@ function OneDevice({ onDone, onClose }: { onDone: Done; onClose: () => void }) {
     const body = {
       hostname: hostname.trim(),
       profile,
-      port: port ? Number(port) : undefined,
+      ...(address && (ipMode ? { address } : { port: Number(address) })),
       tags: words(tags),
       credentials,
     };
     create.mutate(body, {
       onSuccess: (device) => {
-        onDone(`${device.hostname} created on port ${device.port}.`);
+        const where = ipMode ? `at ${device.address}` : `on port ${device.port}`;
+        onDone(`${device.hostname} created ${where}.`);
         onClose();
       },
     });
@@ -195,7 +201,7 @@ function OneDevice({ onDone, onClose }: { onDone: Done; onClose: () => void }) {
       <Field label="Profile">
         <ProfileSelect value={profile} onChange={setProfile} />
       </Field>
-      <PortField label="Port" value={port} onChange={setPort} />
+      <AddressField value={address} onChange={setAddress} />
       <CredentialFields value={credentials} onChange={setCredentials} />
       <TagsField value={tags} onChange={setTags} />
       <Failure error={create.error} />

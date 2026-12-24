@@ -1,6 +1,7 @@
 //! Devices as they are configured, stored and sent over the API.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 
 use mocknet_core::{CommandSource, DeviceSpec};
 use serde::{Deserialize, Serialize};
@@ -56,8 +57,11 @@ pub struct NewDevice {
     /// from it. By default the next ID that was never used.
     pub id: Option<u32>,
     pub hostname: String,
-    /// By default the first free port from 20000.
+    /// By default the first free port from 20000. Not used in IP mode.
     pub port: Option<u16>,
+    /// By default the first free address of the network. Only used in IP mode.
+    #[schema(value_type = Option<String>)]
+    pub address: Option<Ipv4Addr>,
     pub profile: String,
     /// By default any username is accepted with any password or key.
     #[serde(default)]
@@ -94,6 +98,9 @@ pub struct BulkDevices {
     pub first_id: Option<u32>,
     /// By default the first free range from 20000.
     pub first_port: Option<u16>,
+    /// By default the first free range of the network. Only used in IP mode.
+    #[schema(value_type = Option<String>)]
+    pub first_address: Option<Ipv4Addr>,
     #[serde(default)]
     pub credentials: Credentials,
     #[serde(default)]
@@ -106,7 +113,11 @@ pub struct BulkDevices {
 #[serde(deny_unknown_fields)]
 pub struct DeviceUpdate {
     pub hostname: Option<String>,
+    /// Not used in IP mode.
     pub port: Option<u16>,
+    /// Only used in IP mode.
+    #[schema(value_type = Option<String>)]
+    pub address: Option<Ipv4Addr>,
     pub profile: Option<String>,
     pub credentials: Option<Credentials>,
     /// Disabling a device drops its sessions.
@@ -121,7 +132,10 @@ pub struct DeviceUpdate {
 pub struct DeviceRecord {
     pub id: u32,
     pub hostname: String,
+    /// Kept in IP mode, too, for a return to port mode.
     pub port: u16,
+    /// Every device has one in IP mode.
+    pub address: Option<Ipv4Addr>,
     pub profile: String,
     pub enabled: bool,
     pub credentials: Credentials,
@@ -131,11 +145,12 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
-    pub fn new(device: NewDevice, id: u32, port: u16) -> Self {
+    pub fn new(device: NewDevice, id: u32, port: u16, address: Option<Ipv4Addr>) -> Self {
         Self {
             id,
             hostname: device.hostname,
             port,
+            address,
             profile: device.profile,
             enabled: device.enabled,
             credentials: device.credentials,
@@ -151,6 +166,7 @@ impl DeviceRecord {
             id: old.id,
             hostname: update.hostname.unwrap_or(old.hostname),
             port: update.port.unwrap_or(old.port),
+            address: update.address.or(old.address),
             profile: update.profile.unwrap_or(old.profile),
             enabled: update.enabled.unwrap_or(old.enabled),
             credentials: update.credentials.unwrap_or(old.credentials),

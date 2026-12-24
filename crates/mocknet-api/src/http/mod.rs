@@ -3,14 +3,15 @@
 mod devices;
 mod error;
 mod export;
+mod faults;
 mod live;
 mod profiles;
 mod web;
 
-use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 
+use axum::extract::State;
 use axum::routing::{any, get};
 use axum::{Json, Router};
 use utoipa::OpenApi;
@@ -18,6 +19,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::activity::Activity;
+use crate::addressing::Addressing;
 use crate::fleet::Fleet;
 use crate::live::Live;
 
@@ -26,8 +28,6 @@ pub struct ApiState {
     pub fleet: Arc<Fleet>,
     pub activity: Arc<Activity>,
     pub live: Arc<Live>,
-    /// Where clients find the devices, which is not always where MockNet listens.
-    pub address: IpAddr,
 }
 
 #[derive(OpenApi)]
@@ -36,6 +36,13 @@ pub struct ApiState {
     description = "Manage simulated network devices and watch what clients do with them."
 ))]
 struct Document;
+
+/// Tell how clients reach the devices: by port or by IP address.
+#[utoipa::path(get, operation_id = "read_addressing", path = "/addressing", tag = "devices",
+    responses((status = 200, body = Addressing)))]
+async fn addressing(State(state): State<ApiState>) -> Json<Addressing> {
+    Json(*state.fleet.addressing())
+}
 
 fn routes() -> OpenApiRouter<ApiState> {
     let api = OpenApiRouter::new()
@@ -63,6 +70,12 @@ fn routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(devices::effective_commands))
         .routes(routes!(devices::activity))
         .routes(routes!(devices::preview))
+        .routes(routes!(faults::list, faults::create))
+        .routes(routes!(faults::read, faults::replace, faults::delete))
+        .routes(routes!(faults::change_devices))
+        .routes(routes!(faults::injected))
+        .routes(routes!(faults::restart))
+        .routes(routes!(addressing))
         .routes(routes!(live::events))
         .routes(routes!(live::current))
         .routes(routes!(live::history))

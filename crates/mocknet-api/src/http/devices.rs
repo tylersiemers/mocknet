@@ -6,7 +6,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use mocknet_core::{CommandSource, Device, LiveDevice, Origin, PatternSource, Session, Step};
+use mocknet_core::{
+    CommandSource, Device, EffectiveFaults, LiveDevice, Origin, PatternSource, Session, Step,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -25,6 +27,7 @@ pub struct DeviceSummary {
     hostname: String,
     /// IP address to connect to.
     address: String,
+    /// Port to connect to. In IP mode it is the same for every device.
     port: u16,
     profile: String,
     vendor: String,
@@ -34,6 +37,8 @@ pub struct DeviceSummary {
     tags: BTreeSet<String>,
     /// How many custom commands the device has.
     custom_commands: usize,
+    /// Whether a fault policy makes this device misbehave.
+    has_faults: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -45,6 +50,7 @@ pub struct DeviceDetail {
     /// Every variable that templates see, generated and inherited ones included.
     values: BTreeMap<String, String>,
     commands: Vec<CommandSource>,
+    faults: EffectiveFaults,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -58,11 +64,12 @@ fn summary(state: &ApiState, entry: &DeviceEntry) -> DeviceSummary {
     let record = &entry.record;
     let device = entry.device();
     let profile = device.profile();
+    let address = state.fleet.addressing().public(record);
     DeviceSummary {
         id: record.id,
         hostname: record.hostname.clone(),
-        address: state.address.to_string(),
-        port: record.port,
+        address: address.ip().to_string(),
+        port: address.port(),
         profile: record.profile.clone(),
         vendor: profile.vendor().to_owned(),
         os: profile.os().to_owned(),
@@ -70,6 +77,7 @@ fn summary(state: &ApiState, entry: &DeviceEntry) -> DeviceSummary {
         credentials: record.credentials.clone(),
         tags: record.tags.clone(),
         custom_commands: record.commands.len(),
+        has_faults: entry.has_faults(),
     }
 }
 
@@ -79,6 +87,7 @@ fn detail(state: &ApiState, entry: &DeviceEntry) -> Json<DeviceDetail> {
         variables: entry.record.variables.clone(),
         values: entry.device().all_variables(),
         commands: entry.record.commands.clone(),
+        faults: state.fleet.faults(&entry.record),
     })
 }
 
@@ -86,7 +95,7 @@ fn detail(state: &ApiState, entry: &DeviceEntry) -> Json<DeviceDetail> {
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct DeviceFilter {
-    /// Part of the hostname, a tag or the port.
+    /// Part of the hostname, a tag or the port, in IP mode the address.
     search: Option<String>,
     profile: Option<String>,
     tag: Option<String>,
@@ -111,13 +120,18 @@ impl DeviceFilter {
     pub fn apply(&self, state: &ApiState) -> Vec<Arc<DeviceEntry>> {
         let search = self.search.as_deref().unwrap_or_default();
         let search = search.trim().to_lowercase();
+        let ip_mode = state.fleet.addressing().network().is_some();
         let matches = |entry: &Arc<DeviceEntry>| {
             let device = &entry.record;
             let contains = |text: &str| text.to_lowercase().contains(&search);
             let found = search.is_empty()
                 || contains(&device.hostname)
                 || device.tags.iter().any(|tag| contains(tag))
-                || device.port.to_string().contains(&search);
+                || (!ip_mode && device.port.to_string().contains(&search))
+                || (ip_mode
+                    && device
+                        .address
+                        .is_some_and(|a| a.to_string().contains(&search)));
             found
                 && self.profile.as_ref().is_none_or(|p| *p == device.profile)
                 && self.tag.as_ref().is_none_or(|t| device.tags.contains(t))
@@ -135,6 +149,7 @@ pub enum Sort {
     #[default]
     Id,
     Hostname,
+    /// In IP mode, by address.
     Port,
     Profile,
 }
@@ -164,7 +179,7 @@ pub async fn list(
     match page.sort.unwrap_or_default() {
         Sort::Id => {}
         Sort::Hostname => devices.sort_by(|a, b| a.record.hostname.cmp(&b.record.hostname)),
-        Sort::Port => devices.sort_by_key(|entry| entry.record.port),
+        Sort::Port => devices.sort_by_key(|entry| state.fleet.addressing().public(&entry.record)),
         Sort::Profile => devices.sort_by(|a, b| a.record.profile.cmp(&b.record.profile)),
     }
     if page.descending.unwrap_or(false) {
@@ -313,7 +328,10 @@ pub struct BulkCreated {
     created: usize,
     first_id: u32,
     last_id: u32,
+    /// Where to connect to the first and the last of them.
+    first_address: String,
     first_port: u16,
+    last_address: String,
     last_port: u16,
 }
 
@@ -332,12 +350,16 @@ pub async fn create_bulk(
     let (Some(first), Some(last)) = (created.first(), created.last()) else {
         return Err(ApiError::invalid("no devices were requested"));
     };
+    let public = |record| state.fleet.addressing().public(record);
+    let (first_at, last_at) = (public(first), public(last));
     let body = BulkCreated {
         created: created.len(),
         first_id: first.id,
         last_id: last.id,
-        first_port: first.port,
-        last_port: last.port,
+        first_address: first_at.ip().to_string(),
+        first_port: first_at.port(),
+        last_address: last_at.ip().to_string(),
+        last_port: last_at.port(),
     };
     Ok((StatusCode::CREATED, Json(body)))
 }
@@ -348,7 +370,7 @@ pub async fn create_bulk(
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteRequest {
-    /// Part of the hostname, a tag or the port.
+    /// Part of the hostname, a tag or the port, in IP mode the address.
     search: Option<String>,
     profile: Option<String>,
     tag: Option<String>,

@@ -1,7 +1,7 @@
 "use client";
 
 import type { Credentials } from "@/lib/api/client";
-import { useProfiles } from "@/lib/queries";
+import { useIpMode, useProfiles } from "@/lib/queries";
 
 import { Check, Field, Input, Select } from "./ui";
 
@@ -96,24 +96,32 @@ export function TagsField({
   );
 }
 
-/** An empty field leaves the choice to MockNet. */
-export function PortField({
-  label,
+/**
+ * The port or, in IP mode, the IP address of a device. An empty field leaves
+ * the choice to MockNet.
+ */
+export function AddressField({
+  first,
   value,
   onChange,
   required,
 }: {
-  label: string;
+  /** Whether it is the first of several. */
+  first?: boolean;
   value: string;
   onChange: (value: string) => void;
   required?: boolean;
 }) {
+  const ipMode = useIpMode();
+  const what = ipMode ? "address" : "port";
+  const label = first ? `First ${what}` : ipMode ? "Address" : "Port";
+  const limits = ipMode
+    ? { pattern: "\\d+(\\.\\d+){3}", title: "An IPv4 address" }
+    : { type: "number", min: 1, max: 65535 };
   return (
     <Field label={label}>
       <Input
-        type="number"
-        min={1}
-        max={65535}
+        {...limits}
         required={required}
         placeholder={required ? "" : "Next free"}
         value={value}

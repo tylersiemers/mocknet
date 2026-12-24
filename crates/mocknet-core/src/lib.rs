@@ -4,6 +4,7 @@
 
 mod commands;
 mod device;
+mod faults;
 mod filter;
 mod generate;
 mod hostname;
@@ -15,6 +16,9 @@ mod template;
 
 pub use commands::CommandSource;
 pub use device::{Credentials, Device, DeviceError, DeviceSpec, LiveDevice};
+pub use faults::{
+    Admission, Delay, Dice, EffectiveFaults, FaultPolicy, Faults, SlowOutput, effective_faults,
+};
 pub use filter::Filter;
 pub use generate::{Pattern, PatternError};
 pub use hostname::{HostnameError, HostnamePattern};

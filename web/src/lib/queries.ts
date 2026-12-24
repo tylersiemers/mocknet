@@ -14,8 +14,10 @@ import {
   type DeviceUpdate,
   type BulkDevices,
   done,
+  type FaultPolicy,
   type NewDevice,
   type PageRequest,
+  type PolicyDevices,
   type ProfileDetail,
   read,
   type UpdateMany,
@@ -214,8 +216,47 @@ export const updateDevices = (body: UpdateMany) =>
 export const deleteDevices = (ids: number[]) =>
   read(api.POST("/api/v1/devices/delete", { body: { ids } }));
 
+/** How clients tell devices apart. It cannot change while MockNet runs. */
+export function useIpMode(): boolean {
+  const addressing = useQuery({
+    queryKey: ["addressing"],
+    queryFn: () => read(api.GET("/api/v1/addressing")),
+    staleTime: Infinity,
+  });
+  return addressing.data?.mode === "ip";
+}
+
+export function usePolicies() {
+  return useQuery({
+    queryKey: ["faults", "policies"],
+    queryFn: () => read(api.GET("/api/v1/faults/policies")),
+  });
+}
+
+export function useInjectedFaults() {
+  return useQuery({
+    queryKey: ["faults", "injected"],
+    queryFn: () => read(api.GET("/api/v1/faults/injected")),
+    refetchInterval: 2000,
+  });
+}
+
+export const createPolicy = (body: FaultPolicy) =>
+  read(api.POST("/api/v1/faults/policies", { body }));
+
+export const replacePolicy = (body: FaultPolicy) =>
+  read(api.PUT("/api/v1/faults/policies/{name}", { ...byName(body.name), body }));
+
+export const deletePolicy = (name: string) =>
+  done(api.DELETE("/api/v1/faults/policies/{name}", byName(name)));
+
+export const changePolicyDevices = ({ name, body }: { name: string; body: PolicyDevices }) =>
+  read(api.PATCH("/api/v1/faults/policies/{name}/devices", { ...byName(name), body }));
+
+export const restartFaults = () => done(api.POST("/api/v1/faults/restart"));
+
 /**
- * A change to devices or profiles. Everything that shows them is read again,
+ * A change to devices, profiles or faults. Everything that shows them is read again,
  * because a profile also changes what its devices and children show.
  */
 export function useChange<Input, Output>(
@@ -226,7 +267,7 @@ export function useChange<Input, Output>(
     mutationFn,
     onSuccess: () =>
       Promise.all(
-        ["devices", "profiles", "counts"].map((key) =>
+        ["devices", "profiles", "faults", "counts"].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
         ),
       ),

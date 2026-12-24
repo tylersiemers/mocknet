@@ -11,7 +11,7 @@ const RESERVE: u64 = 64;
 #[error(
     "the open file limit is {limit}, but {devices} devices need at least {} just to listen. {}",
     minimum(*devices),
-    advice(*devices)
+    advice(recommended(*devices))
 )]
 pub struct TooManyDevices {
     limit: u64,
@@ -40,14 +40,31 @@ impl FileLimit {
     pub fn warn_if_tight(self, devices: usize) {
         let (limit, devices) = (self.0, devices as u64);
         if limit < recommended(devices) {
-            warn!(
-                "the open file limit is {limit}, which leaves room for about {} sessions on \
-                 {devices} devices. {}",
-                limit.saturating_sub(minimum(devices)),
-                advice(devices)
+            let room = limit.saturating_sub(minimum(devices));
+            warn_about(limit, room, devices, recommended(devices));
+        }
+    }
+
+    /// The same for IP mode, where the devices share one listener.
+    pub fn warn_if_tight_for_sessions(self, devices: usize) {
+        let (limit, devices) = (self.0, devices as u64);
+        if limit < devices + RESERVE {
+            warn_about(
+                limit,
+                limit.saturating_sub(RESERVE),
+                devices,
+                devices + RESERVE,
             );
         }
     }
+}
+
+fn warn_about(limit: u64, room: u64, devices: u64, wanted: u64) {
+    warn!(
+        "the open file limit is {limit}, which leaves room for about {room} sessions on \
+         {devices} devices. {}",
+        advice(wanted)
+    );
 }
 
 fn minimum(devices: u64) -> u64 {
@@ -58,8 +75,7 @@ fn recommended(devices: u64) -> u64 {
     2 * devices + RESERVE
 }
 
-fn advice(devices: u64) -> String {
-    let wanted = recommended(devices);
+fn advice(wanted: u64) -> String {
     format!(
         "For one session per device, raise it to at least {wanted}: run `ulimit -n {wanted}` as \
          root before starting MockNet, set `LimitNOFILE={wanted}` in a systemd unit, or pass \

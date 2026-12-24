@@ -6,20 +6,22 @@
 //! the database never see half of an edit.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use mocknet_core::{
-    Credentials, Device, DeviceError, DeviceSpec, Profile, ProfileError, ProfileSource,
-    check_fleet, compile_all,
+    Credentials, Device, DeviceError, DeviceSpec, EffectiveFaults, FaultPolicy, Faults, Profile,
+    ProfileError, ProfileSource, check_fleet, compile_all, effective_faults,
 };
-use mocknet_ssh::{Endpoint, Server, ServerError};
-use tokio::net::TcpListener;
+use mocknet_ssh::{Binding, Endpoint, Server, ServerError};
 use tokio::sync::Mutex;
+use tracing::warn;
 
+use crate::addressing::{Addressing, Network};
 use crate::bulk::{self, BulkError};
 use crate::file_limit::{FileLimit, TooManyDevices};
 use crate::model::{BulkDevices, DeviceRecord, DeviceUpdate, NewDevice};
-use crate::store::{Contents, Store, StoreError};
+use crate::store::{Contents, Policies, Store, StoreError};
 
 /// Where ports are looked for when a request names none.
 const DEFAULT_FIRST_PORT: u16 = 20000;
@@ -66,29 +68,42 @@ impl DeviceEntry {
     pub fn device(&self) -> Arc<Device> {
         self.endpoint.device()
     }
+
+    /// Whether clients of this device may meet injected faults.
+    pub fn has_faults(&self) -> bool {
+        self.endpoint.faults().is_active()
+    }
 }
 
 #[derive(Debug, Default)]
 struct State {
     profiles: BTreeMap<String, ProfileEntry>,
     devices: BTreeMap<u32, Arc<DeviceEntry>>,
-    /// Device IDs by port and by hostname. Disabled devices keep theirs.
+    policies: Policies,
+    /// Device IDs by what must be unique. Disabled devices keep theirs.
     ports: HashMap<u16, u32>,
+    addresses: HashMap<Ipv4Addr, u32>,
     hostnames: HashMap<String, u32>,
 }
 
 impl State {
-    fn insert(&mut self, entry: DeviceEntry) {
+    fn insert(&mut self, entry: Arc<DeviceEntry>) {
         let id = entry.record.id;
         self.remove(id);
         self.ports.insert(entry.record.port, id);
+        if let Some(address) = entry.record.address {
+            self.addresses.insert(address, id);
+        }
         self.hostnames.insert(entry.record.hostname.clone(), id);
-        self.devices.insert(id, Arc::new(entry));
+        self.devices.insert(id, entry);
     }
 
     fn remove(&mut self, id: u32) -> Option<Arc<DeviceEntry>> {
         let entry = self.devices.remove(&id)?;
         self.ports.remove(&entry.record.port);
+        if let Some(address) = entry.record.address {
+            self.addresses.remove(&address);
+        }
         self.hostnames.remove(&entry.record.hostname);
         Some(entry)
     }
@@ -136,7 +151,8 @@ impl State {
                 None => self.free_ports(1, &taken).ok_or_else(no_port)?,
             };
             taken.insert(port);
-            records.push(DeviceRecord::new(device, id, port));
+            let address = device.address;
+            records.push(DeviceRecord::new(device, id, port, address));
         }
         for bulk in bulk {
             let first_id = bulk.first_id.unwrap_or(next_id);
@@ -144,21 +160,44 @@ impl State {
                 Some(port) => port,
                 None => self.free_ports(bulk.count, &taken).ok_or_else(no_port)?,
             };
-            for device in bulk::expand(bulk, first_id, first_port)? {
+            let first_address = bulk.first_address;
+            for device in bulk::expand(bulk, first_id, first_port, first_address)? {
                 let id = device.id.unwrap_or(next_id);
                 next_id = next_id.max(id.checked_add(1).ok_or_else(no_id)?);
                 let port = device.port.unwrap_or(first_port);
                 taken.insert(port);
-                records.push(DeviceRecord::new(device, id, port));
+                let address = device.address;
+                records.push(DeviceRecord::new(device, id, port, address));
             }
         }
-        self.check_new(&records)?;
         Ok((records, next_id))
+    }
+
+    /// Gives an address of the network to every device that has none.
+    fn assign_addresses(
+        &self,
+        network: Network,
+        records: &mut [DeviceRecord],
+    ) -> Result<(), FleetError> {
+        let mut taken: HashSet<Ipv4Addr> = records.iter().filter_map(|r| r.address).collect();
+        taken.extend(self.addresses.keys());
+        let mut free = network.hosts().filter(|address| !taken.contains(address));
+        for record in records {
+            match record.address {
+                Some(address) => check_address(Some(network), address)?,
+                None => {
+                    let full = || FleetError::Conflict(format!("{network} has no free addresses"));
+                    record.address = Some(free.next().ok_or_else(full)?);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_new(&self, records: &[DeviceRecord]) -> Result<(), FleetError> {
         let conflict = |what: String| Err(FleetError::Conflict(what));
         let (mut ids, mut ports, mut hostnames) = (HashSet::new(), HashSet::new(), HashSet::new());
+        let mut addresses = HashSet::new();
         for record in records {
             record.check().map_err(FleetError::Invalid)?;
             if self.devices.contains_key(&record.id) || !ids.insert(record.id) {
@@ -166,6 +205,11 @@ impl State {
             }
             if !ports.insert(record.port) {
                 return conflict(format!("two devices share port {}", record.port));
+            }
+            if let Some(address) = record.address
+                && !addresses.insert(address)
+            {
+                return conflict(format!("two devices share address {address}"));
             }
             if !hostnames.insert(record.hostname.as_str()) {
                 return conflict(format!("two devices share hostname {:?}", record.hostname));
@@ -184,6 +228,12 @@ impl State {
         if let Some(other) = other(self.ports.get(&record.port)) {
             let port = record.port;
             let message = format!("port {port} already belongs to device {other:?}");
+            return Err(FleetError::Conflict(message));
+        }
+        if let Some(address) = record.address
+            && let Some(other) = other(self.addresses.get(&address))
+        {
+            let message = format!("address {address} already belongs to device {other:?}");
             return Err(FleetError::Conflict(message));
         }
         if let Some(other) = other(self.hostnames.get(&record.hostname)) {
@@ -224,6 +274,28 @@ impl State {
     }
 }
 
+fn check_address(network: Option<Network>, address: Ipv4Addr) -> Result<(), FleetError> {
+    match network.filter(|network| !network.has_host(address)) {
+        Some(network) => Err(FleetError::Invalid(format!(
+            "address {address} is not a device address in {network}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Combines the policies that reach a device.
+fn faults_of(policies: &Policies, record: &DeviceRecord) -> EffectiveFaults {
+    effective_faults(policies.values(), record.id, &record.tags)
+}
+
+/// What does not change while MockNet runs.
+pub struct Setup {
+    pub seed: u64,
+    pub addressing: Addressing,
+    pub server: Server,
+    pub file_limit: FileLimit,
+}
+
 /// What only one edit at a time may touch.
 struct Writer {
     store: Store,
@@ -231,14 +303,30 @@ struct Writer {
 }
 
 pub struct Fleet {
-    seed: u64,
-    server: Server,
-    file_limit: FileLimit,
+    setup: Setup,
     state: RwLock<State>,
     writer: Mutex<Writer>,
 }
 
+/// Opened addresses that nothing is served on yet.
+type Bindings = HashMap<SocketAddr, Binding>;
+
+/// A device whose address, faults or both change.
+struct Move {
+    old: Arc<DeviceEntry>,
+    faults: Faults,
+    was: Option<SocketAddr>,
+    now: Option<SocketAddr>,
+}
+
 type Built = Vec<(DeviceRecord, Arc<Device>)>;
+
+/// Where a device is reachable. Nothing listens for one that is disabled or
+/// refuses every connection.
+fn open_at(addressing: &Addressing, record: &DeviceRecord, faults: &Faults) -> Option<SocketAddr> {
+    let open = record.enabled && !faults.refuses_all();
+    open.then(|| addressing.local(record))
+}
 
 impl Fleet {
     /// The first contents of a new database.
@@ -246,24 +334,32 @@ impl Fleet {
         profiles: Vec<(ProfileSource, String)>,
         devices: Vec<NewDevice>,
         bulk: Vec<BulkDevices>,
+        policies: Vec<FaultPolicy>,
     ) -> Result<Contents, FleetError> {
         let (devices, next_device_id) = State::default().plan(devices, bulk, 1)?;
+        let mut by_name = Policies::new();
+        for policy in policies {
+            let name = policy.name.clone();
+            if by_name.insert(name.clone(), policy).is_some() {
+                let message = format!("there are two fault policies named {name:?}");
+                return Err(FleetError::Conflict(message));
+            }
+        }
         let named = |(source, yaml): (ProfileSource, String)| (source.name().to_owned(), yaml);
         Ok(Contents {
             profiles: profiles.into_iter().map(named).collect(),
             devices,
             next_device_id,
+            policies: by_name,
         })
     }
 
     /// Checks and serves what the database contains, or `new` contents, which
     /// are then stored.
     pub async fn start(
-        seed: u64,
-        server: Server,
-        file_limit: FileLimit,
+        setup: Setup,
         mut store: Store,
-        contents: Contents,
+        mut contents: Contents,
         new: bool,
     ) -> Result<Arc<Self>, FleetError> {
         let mut state = State::default();
@@ -272,30 +368,63 @@ impl Fleet {
             sources.push((ProfileSource::from_yaml(yaml)?, yaml.as_str().into()));
         }
         state.profiles = compile(sources)?;
+        let mut moved = Vec::new();
+        if let Some(network) = setup.addressing.network() {
+            let ids = move_into(network, &mut contents.devices);
+            state.assign_addresses(network, &mut contents.devices)?;
+            moved.extend(contents.devices.iter().filter(|r| ids.contains(&r.id)));
+        }
         state.check_new(&contents.devices)?;
+        let ids: HashSet<u32> = contents.devices.iter().map(|record| record.id).collect();
+        check_policies(&contents.policies, |id| ids.contains(&id))?;
+        state.policies = contents.policies.clone();
         let profiles = state.profiles_for(&contents.devices)?;
-        let devices = contents.devices.clone();
+        let (seed, devices) = (setup.seed, contents.devices.clone());
         let built = blocking(move || build(seed, devices, &profiles)).await?;
 
         let enabled = built.iter().filter(|(record, _)| record.enabled).count();
-        file_limit.check(enabled)?;
-        file_limit.warn_if_tight(enabled);
-        let listeners = bind(&server, built.iter().map(|(record, _)| record)).await?;
+        match setup.addressing {
+            Addressing::Port { .. } => {
+                setup.file_limit.check(enabled)?;
+                setup.file_limit.warn_if_tight(enabled);
+            }
+            Addressing::Ip { .. } => setup.file_limit.warn_if_tight_for_sessions(enabled),
+        }
+        let open = built.iter().filter_map(|(record, _)| {
+            let faults = faults_of(&state.policies, record).faults;
+            open_at(&setup.addressing, record, &faults)
+        });
+        let open: Vec<SocketAddr> = open.collect();
+        let bindings = bind(&setup.server, open).await?;
         if new {
             store.fill(&contents).await?;
+        } else if !moved.is_empty() {
+            let moved: Vec<DeviceRecord> = moved.into_iter().cloned().collect();
+            store.put_devices(&moved).await?;
         }
         let fleet = Self {
-            seed,
-            server,
-            file_limit,
+            setup,
             state: RwLock::new(state),
             writer: Mutex::new(Writer {
                 store,
                 next_device_id: contents.next_device_id,
             }),
         };
-        fleet.add(built, listeners);
+        fleet.add(built, bindings);
+        fleet.setup.server.start();
         Ok(Arc::new(fleet))
+    }
+
+    pub fn addressing(&self) -> &Addressing {
+        &self.setup.addressing
+    }
+
+    /// Every device takes a file for its listener in port mode only.
+    fn check_file_limit(&self, enabled: usize) -> Result<(), TooManyDevices> {
+        match self.setup.addressing {
+            Addressing::Port { .. } => self.setup.file_limit.check(enabled),
+            Addressing::Ip { .. } => Ok(()),
+        }
     }
 
     pub fn profiles(&self) -> Vec<ProfileEntry> {
@@ -337,22 +466,31 @@ impl Fleet {
         let fleet = Arc::clone(self);
         finish(async move {
             let mut writer = fleet.writer.lock().await;
-            let (records, next_id, profiles, enabled) = {
+            let (records, next_id, profiles, enabled, open) = {
                 let state = fleet.read();
-                let (records, next_id) = state.plan(devices, bulk, writer.next_device_id)?;
+                let (mut records, next_id) = state.plan(devices, bulk, writer.next_device_id)?;
+                if let Some(network) = fleet.addressing().network() {
+                    state.assign_addresses(network, &mut records)?;
+                }
+                state.check_new(&records)?;
                 let profiles = state.profiles_for(&records)?;
                 let existing = state.devices.values().map(|entry| &entry.record);
                 let all = existing.chain(&records);
                 let enabled = all.filter(|record| record.enabled).count();
-                (records, next_id, profiles, enabled)
+                let open = records.iter().filter_map(|record| {
+                    let faults = faults_of(&state.policies, record).faults;
+                    open_at(fleet.addressing(), record, &faults)
+                });
+                let open: Vec<SocketAddr> = open.collect();
+                (records, next_id, profiles, enabled, open)
             };
-            fleet.file_limit.check(enabled)?;
-            let (seed, copy) = (fleet.seed, records.clone());
+            fleet.check_file_limit(enabled)?;
+            let (seed, copy) = (fleet.setup.seed, records.clone());
             let built = blocking(move || build(seed, copy, &profiles)).await?;
-            let listeners = bind(&fleet.server, &records).await?;
+            let bindings = bind(&fleet.setup.server, open).await?;
             writer.store.add_devices(&records, next_id).await?;
             writer.next_device_id = next_id;
-            fleet.add(built, listeners);
+            fleet.add(built, bindings);
             Ok(records)
         })
         .await
@@ -368,7 +506,7 @@ impl Fleet {
     }
 
     /// Changes all of the devices or none. When there is more than one, the
-    /// change must not touch hostnames or ports: they are only compared with
+    /// change must not touch hostnames, ports or addresses: they are only compared with
     /// those of the fleet as it was.
     pub async fn update_all(
         self: &Arc<Self>,
@@ -379,60 +517,58 @@ impl Fleet {
         let fleet = Arc::clone(self);
         finish(async move {
             let mut writer = fleet.writer.lock().await;
-            let (old, records, profiles, enabled) = {
+            let network = fleet.addressing().network();
+            let (moves, records, profiles, enabled) = {
                 let state = fleet.read();
-                let mut old = Vec::with_capacity(ids.len());
+                let mut moves = Vec::with_capacity(ids.len());
                 let mut records = Vec::with_capacity(ids.len());
                 for id in ids {
-                    let entry = state.device(id)?;
-                    let record = entry.record.updated(change(&entry.record));
+                    let old = state.device(id)?;
+                    let record = old.record.updated(change(&old.record));
                     record.check().map_err(FleetError::Invalid)?;
+                    if let Some(address) = record.address {
+                        check_address(network, address)?;
+                    }
                     state.check_unique(&record)?;
-                    old.push(entry);
+                    let faults = faults_of(&state.policies, &record).faults;
+                    moves.push(Move {
+                        was: open_at(fleet.addressing(), &old.record, &old.endpoint.faults()),
+                        now: open_at(fleet.addressing(), &record, &faults),
+                        old,
+                        faults,
+                    });
                     records.push(record);
                 }
                 let profiles = state.profiles_for(&records)?;
                 let all = state.devices.values();
                 let enabled = all.filter(|entry| entry.record.enabled).count();
-                (old, records, profiles, enabled)
+                (moves, records, profiles, enabled)
             };
-            let (seed, copy) = (fleet.seed, records.clone());
+            let (seed, copy) = (fleet.setup.seed, records.clone());
             let built = blocking(move || build(seed, copy, &profiles)).await?;
 
-            let open = |record: &DeviceRecord| record.enabled.then_some(record.port);
-            let (mut opened, mut to_bind) = (0, Vec::new());
-            for (old, new) in old.iter().zip(&records) {
-                if open(new).is_some() && open(new) != open(&old.record) {
-                    opened += usize::from(!old.record.enabled);
-                    to_bind.push(new);
-                }
+            let pairs = moves.iter().zip(&records);
+            let added = pairs.filter(|(m, new)| new.enabled && !m.old.record.enabled);
+            let added = added.count();
+            if added > 0 {
+                fleet.check_file_limit(enabled + added)?;
             }
-            if opened > 0 {
-                fleet.file_limit.check(enabled + opened)?;
-            }
-            let listeners = bind(&fleet.server, to_bind).await?;
-            let mut listeners: HashMap<u16, TcpListener> = listeners.into_iter().collect();
+            let mut bindings = fleet.bind_new(&moves).await?;
             writer.store.put_devices(&records).await?;
 
-            for (old, (record, device)) in old.iter().zip(built) {
-                let (was, now) = (open(&old.record), open(&record));
-                let endpoint = if was.is_some() && now.is_none() {
-                    old.endpoint.close();
-                    Arc::new(Endpoint::new(device))
+            for (mut step, (record, device)) in moves.into_iter().zip(built) {
+                let endpoint = &step.old.endpoint;
+                let endpoint = if step.old.record.enabled && !record.enabled {
+                    endpoint.close();
+                    Arc::new(Endpoint::new(device, step.faults))
                 } else {
-                    old.endpoint.update(device);
-                    Arc::clone(&old.endpoint)
+                    endpoint.update(device);
+                    Arc::clone(endpoint)
                 };
-                let kept = Arc::clone(&endpoint);
-                fleet.write().insert(DeviceEntry { record, endpoint });
-                if let Some(port) = was.filter(|_| was != now) {
-                    fleet.server.stop(port).await;
-                }
-                if let Some(port) = now
-                    && let Some(listener) = listeners.remove(&port)
-                {
-                    fleet.server.serve(port, listener, kept);
-                }
+                let entry = Arc::new(DeviceEntry { record, endpoint });
+                fleet.write().insert(Arc::clone(&entry));
+                step.old = entry;
+                fleet.apply(step, &mut bindings).await;
             }
             Ok(records.len())
         })
@@ -447,17 +583,98 @@ impl Fleet {
             for id in &ids {
                 fleet.device(*id)?;
             }
-            writer.store.delete_devices(&ids).await?;
+            let mut policies = fleet.read().policies.clone();
+            for policy in policies.values_mut() {
+                for id in &ids {
+                    policy.devices.remove(id);
+                }
+            }
+            writer.store.delete_devices(&ids, &policies).await?;
+            fleet.write().policies = policies;
             for id in ids {
                 let entry = fleet.write().remove(id);
                 if let Some(entry) = entry {
-                    fleet.server.stop(entry.record.port).await;
+                    let address = fleet.addressing().local(&entry.record);
+                    fleet.setup.server.stop(address).await;
                     entry.endpoint.close();
                 }
             }
             Ok(())
         })
         .await
+    }
+
+    pub fn policies(&self) -> Policies {
+        self.read().policies.clone()
+    }
+
+    /// What applies to a device, and which policy each setting comes from.
+    pub fn faults(&self, record: &DeviceRecord) -> EffectiveFaults {
+        faults_of(&self.read().policies, record)
+    }
+
+    /// Changes the fault policies: completely, or not at all. Open sessions
+    /// notice with their next command.
+    pub async fn change_policies<T: Send + 'static>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Policies) -> Result<T, FleetError> + Send + 'static,
+    ) -> Result<T, FleetError> {
+        let fleet = Arc::clone(self);
+        finish(async move {
+            let mut writer = fleet.writer.lock().await;
+            let mut policies = fleet.policies();
+            let result = change(&mut policies)?;
+            let moves: Vec<Move> = {
+                let state = fleet.read();
+                check_policies(&policies, |id| state.devices.contains_key(&id))?;
+                let step = |old: &Arc<DeviceEntry>| {
+                    let faults = faults_of(&policies, &old.record).faults;
+                    Move {
+                        was: open_at(fleet.addressing(), &old.record, &old.endpoint.faults()),
+                        now: open_at(fleet.addressing(), &old.record, &faults),
+                        old: Arc::clone(old),
+                        faults,
+                    }
+                };
+                state.devices.values().map(step).collect()
+            };
+            let mut bindings = fleet.bind_new(&moves).await?;
+            writer.store.put_policies(&policies).await?;
+            fleet.write().policies = policies;
+            for step in moves {
+                fleet.apply(step, &mut bindings).await;
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Makes random faults repeat as if MockNet had just started.
+    pub fn restart_faults(&self) {
+        for entry in self.read().devices.values() {
+            entry.endpoint.restart_faults();
+        }
+    }
+
+    /// Opens the addresses that devices move to.
+    async fn bind_new(&self, moves: &[Move]) -> Result<Bindings, FleetError> {
+        let new = moves.iter().filter(|step| step.now != step.was);
+        let new: Vec<SocketAddr> = new.filter_map(|step| step.now).collect();
+        bind(&self.setup.server, new).await
+    }
+
+    /// Lets a device use its new faults and address.
+    async fn apply(&self, step: Move, bindings: &mut Bindings) {
+        let endpoint = &step.old.endpoint;
+        endpoint.set_faults(step.faults);
+        if let Some(address) = step.was.filter(|_| step.was != step.now) {
+            self.setup.server.stop(address).await;
+        }
+        if let Some(address) = step.now
+            && let Some(binding) = bindings.remove(&address)
+        {
+            self.setup.server.serve(binding, Arc::clone(endpoint));
+        }
     }
 
     /// Creates a profile, or replaces it if `replace` is set. Devices that use
@@ -492,7 +709,7 @@ impl Fleet {
                 let records: Vec<_> = devices.map(|entry| entry.record.clone()).collect();
                 (sources, records)
             };
-            let (seed, edited) = (fleet.seed, name.clone());
+            let (seed, edited) = (fleet.setup.seed, name.clone());
             let (changed, built) = blocking(move || {
                 let mut state = State {
                     profiles: compile(sources)?,
@@ -541,7 +758,7 @@ impl Fleet {
         let related = record.as_ref().is_some_and(|record| {
             record.profile == name || Some(&record.profile) == parent.as_ref()
         });
-        let seed = self.seed;
+        let seed = self.setup.seed;
         blocking(move || {
             let compiled = compile_all(sources)?;
             let profile = compiled.get(&name).ok_or_else(|| no_profile(&name))?;
@@ -586,16 +803,15 @@ impl Fleet {
     }
 
     /// Adds devices that passed every check.
-    fn add(&self, built: Built, listeners: Vec<(u16, TcpListener)>) {
-        let mut listeners: HashMap<u16, TcpListener> = listeners.into_iter().collect();
+    fn add(&self, built: Built, mut bindings: Bindings) {
         let mut state = self.write();
         for (record, device) in built {
-            let endpoint = Arc::new(Endpoint::new(device));
-            if let Some(listener) = listeners.remove(&record.port) {
-                let endpoint = Arc::clone(&endpoint);
-                self.server.serve(record.port, listener, endpoint);
+            let faults = faults_of(&state.policies, &record).faults;
+            let endpoint = Arc::new(Endpoint::new(device, faults));
+            if let Some(binding) = bindings.remove(&self.addressing().local(&record)) {
+                self.setup.server.serve(binding, Arc::clone(&endpoint));
             }
-            state.insert(DeviceEntry { record, endpoint });
+            state.insert(Arc::new(DeviceEntry { record, endpoint }));
         }
     }
 
@@ -682,14 +898,47 @@ fn build(
     records.into_iter().map(device).collect()
 }
 
-/// Opens the ports of the enabled devices.
+/// Opens addresses.
 async fn bind(
     server: &Server,
-    records: impl IntoIterator<Item = &DeviceRecord>,
-) -> Result<Vec<(u16, TcpListener)>, FleetError> {
-    let mut listeners = Vec::new();
-    for record in records.into_iter().filter(|record| record.enabled) {
-        listeners.push((record.port, server.bind(record.port).await?));
+    addresses: impl IntoIterator<Item = SocketAddr>,
+) -> Result<Bindings, FleetError> {
+    let mut bindings = Bindings::new();
+    for address in addresses {
+        bindings.insert(address, server.bind(address).await?);
     }
-    Ok(listeners)
+    Ok(bindings)
+}
+
+/// Takes away addresses outside the network, which the configuration file can
+/// change. Returns the IDs of the devices that need an address.
+fn move_into(network: Network, records: &mut [DeviceRecord]) -> HashSet<u32> {
+    let mut outside = 0;
+    let mut ids = HashSet::new();
+    for record in records {
+        if record.address.is_some_and(|a| !network.has_host(a)) {
+            record.address = None;
+            outside += 1;
+        }
+        if record.address.is_none() {
+            ids.insert(record.id);
+        }
+    }
+    if outside > 0 {
+        warn!("{outside} devices had addresses outside {network} and get new ones");
+    }
+    ids
+}
+
+fn check_policies(policies: &Policies, exists: impl Fn(u32) -> bool) -> Result<(), FleetError> {
+    for policy in policies.values() {
+        policy.check().map_err(FleetError::Invalid)?;
+        if let Some(id) = policy.devices.iter().find(|id| !exists(**id)) {
+            let name = &policy.name;
+            let message =
+                format!("fault policy {name:?} names device ID {id}, which does not exist");
+            return Err(FleetError::Invalid(message));
+        }
+    }
+    Ok(())
 }

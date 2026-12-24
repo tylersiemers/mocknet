@@ -8,8 +8,9 @@ mod locator;
 mod observer;
 mod server;
 mod shell;
+mod visit;
 
 pub use endpoint::Endpoint;
-pub use locator::{DeviceLocator, PortMap};
-pub use observer::{Command, Login, Observer};
-pub use server::{Options, Server, ServerError};
+pub use locator::DeviceLocator;
+pub use observer::{Command, Fault, FaultKind, Login, Observer};
+pub use server::{Binding, Options, Server, ServerError};
