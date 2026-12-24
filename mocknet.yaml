@@ -5,7 +5,7 @@ seed: 1
 listen: 127.0.0.1
 api: 127.0.0.1:8080
 # Everything below only fills a new database, which is mocknet.db next to this
-# file. After that, change profiles and devices through the API.
+# file. After that, change profiles and devices in the web UI or through the API.
 profiles: profiles
 devices:
   - id: 1
