@@ -2,6 +2,7 @@
 name: nokia-sros
 vendor: Nokia
 os: SR OS
+ansible_network_os: nokia.sros.md   # from the nokia.sros collection
 ssh_version: OpenSSH_9.6
 initial_mode: operational
 modes:

@@ -9,6 +9,7 @@ A profile is one YAML document. Adding a vendor never needs a Rust change. The f
 | `name` | Required. Devices refer to the profile by this name. |
 | `extends` | Parent profile. Everything below can then be left out and comes from the parent. |
 | `vendor`, `os` | Labels. |
+| `ansible_network_os` | What Ansible calls the platform, such as `cisco.ios.ios`. Optional, and only used in the [Ansible export](api.md#ansible). |
 | `ssh_version` | Software version the SSH server announces. |
 | `login_banner` | Template shown before login. |
 | `initial_mode` | Mode after login. |

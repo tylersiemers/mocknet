@@ -15,6 +15,7 @@ use crate::model::{Credentials, Password};
 
 /// Works wherever any credentials do.
 const ANY: &str = "admin";
+const NETWORK_CLI: &str = "ansible.netcommon.network_cli";
 
 #[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +45,8 @@ pub struct ExportedDevice {
     vendor: String,
     os: String,
     profile: String,
+    /// What Ansible calls the platform, if the profile says so.
+    ansible_network_os: Option<String>,
     enabled: bool,
     tags: BTreeSet<String>,
     /// Generated values, such as the serial number.
@@ -54,7 +57,8 @@ pub struct ExportedDevice {
 ///
 /// CSV has one more column for each generated value, such as
 /// `generated_serial`. The Ansible inventory has a group for each profile and,
-/// with the prefix `tag_`, for each tag.
+/// with the prefix `tag_`, for each tag. It sets the platform and connection
+/// type of devices whose profile has `ansible_network_os`.
 #[utoipa::path(get, path = "/devices/export", tag = "devices",
     params(ExportRequest, DeviceFilter),
     responses(
@@ -94,6 +98,7 @@ pub async fn devices(
                 vendor: profile.vendor().to_owned(),
                 os: profile.os().to_owned(),
                 profile: record.profile.clone(),
+                ansible_network_os: profile.ansible_network_os().map(str::to_owned),
                 enabled: record.enabled,
                 tags: record.tags.clone(),
                 generated: generated.collect(),
@@ -183,6 +188,10 @@ struct Host {
     ansible_port: u16,
     ansible_user: String,
     ansible_password: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ansible_connection: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ansible_network_os: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -205,6 +214,9 @@ fn inventory(devices: &[ExportedDevice]) -> Inventory {
             ansible_port: device.port,
             ansible_user: device.username.clone(),
             ansible_password: device.password.clone(),
+            // How Ansible reaches the command line of any network platform.
+            ansible_connection: device.ansible_network_os.as_ref().map(|_| NETWORK_CLI),
+            ansible_network_os: device.ansible_network_os.clone(),
         };
         all.hosts.insert(device.hostname.clone(), host);
         let tags = device.tags.iter().map(|tag| group(&format!("tag_{tag}")));

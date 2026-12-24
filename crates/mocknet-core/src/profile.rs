@@ -55,6 +55,8 @@ pub enum InvalidProfile {
     Overlap(String, String),
     #[error("ssh_version must be 1 to 200 printable ASCII characters")]
     SshVersion,
+    #[error("ansible_network_os must be one word, such as `cisco.ios.ios`")]
+    AnsibleNetworkOs,
     #[error("paging.{0}")]
     Paging(&'static str),
     #[error("pipe keyword {0:?} must be one word")]
@@ -79,6 +81,10 @@ pub struct ProfileSource {
     vendor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     os: Option<String>,
+    /// What Ansible calls this platform, such as `cisco.ios.ios`. It is only
+    /// used in the Ansible export.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ansible_network_os: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ssh_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +208,7 @@ impl ProfileSource {
         }
         fill(&mut self.vendor, &parent.vendor);
         fill(&mut self.os, &parent.os);
+        fill(&mut self.ansible_network_os, &parent.ansible_network_os);
         fill(&mut self.ssh_version, &parent.ssh_version);
         fill(&mut self.login_banner, &parent.login_banner);
         fill(&mut self.initial_mode, &parent.initial_mode);
@@ -375,6 +382,11 @@ impl Profile {
             .clone()
             .ok_or(missing("unknown_command"))?;
 
+        if let Some(name) = &source.ansible_network_os
+            && (name.is_empty() || name.contains(|c: char| c.is_whitespace() || c.is_control()))
+        {
+            return Err(InvalidProfile::AnsibleNetworkOs);
+        }
         check_ssh_version(source.ssh_version.as_deref())?;
         for word in source.pipes.iter().flatten().map(|(word, _)| word) {
             if word.is_empty() || word.contains(|c: char| c.is_whitespace() || c == '|') {
@@ -474,6 +486,11 @@ impl Profile {
 
     pub fn os(&self) -> &str {
         &self.os
+    }
+
+    /// What Ansible calls this platform, if the profile says so.
+    pub fn ansible_network_os(&self) -> Option<&str> {
+        self.source.ansible_network_os.as_deref()
     }
 
     /// Software version the SSH server announces, without the `SSH-2.0-` prefix.
@@ -709,6 +726,11 @@ unknown_command: "nope"
         check_fleet(profiles.values().map(Arc::as_ref)).unwrap();
         assert_eq!(profiles["cisco-ios"].vendor(), "Cisco");
         assert_eq!(profiles["cisco-ios"].os(), "IOS");
+        assert_eq!(
+            profiles["cisco-ios"].ansible_network_os(),
+            Some("cisco.ios.ios")
+        );
+        assert_eq!(profiles["mynewos"].ansible_network_os(), None);
         assert_eq!(profiles["mynewos-edge"].vendor(), "MyNewCo", "inherited");
     }
 
@@ -780,6 +802,7 @@ commands:
     #[test]
     fn other_settings_are_checked() {
         assert!(error("ssh_version: \"a\\r\\nb\"").contains("ssh_version"));
+        assert!(error("ansible_network_os: a b").contains("one word"));
         assert!(error("pipes: { 'a b': include }").contains("one word"));
         assert!(error("paging: { prompt: \"a\\nb\", default_lines: 24 }").contains("one line"));
         assert!(error("paging: { prompt: more, default_lines: 0 }").contains("at least"));

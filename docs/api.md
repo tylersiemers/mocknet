@@ -45,7 +45,29 @@ curl -X DELETE "$API/devices?tag=load-test"
 - `{n}` in a hostname is the device ID. IDs are never used twice, because serial numbers and host keys derive from them.
 - Without `credentials`, a device accepts any login.
 - The exports also contain the generated values, such as serial numbers, to compare with what the system under test found.
-- The Ansible inventory has a group for each profile and tag, but does not set `ansible_network_os`. Set it for each profile's group.
+
+### Ansible
+
+```sh
+pip install ansible ansible-pylibssh   # includes the cisco.ios collection
+curl -o inventory.yaml "$API/devices/export?format=ansible&enabled=true"
+export ANSIBLE_HOST_KEY_CHECKING=False
+ansible cisco_ios -i inventory.yaml -m cisco.ios.ios_command -a "commands='show version'"
+```
+
+The inventory has a group for each profile, such as `cisco_ios`, and one for each tag, such as `tag_load_test`. Every host has its address, port and login.
+
+Ansible also has to know the platform. It comes from `ansible_network_os` in the [profile](profiles.md#settings), which child profiles inherit:
+
+| Profile | `ansible_network_os` | Ansible collection |
+|---|---|---|
+| `cisco-ios` | `cisco.ios.ios` | `cisco.ios` |
+| `nokia-sros` | `nokia.sros.md` | `nokia.sros` |
+| `mynewos` | not set, since Ansible has no such platform | |
+
+Devices with this setting also get `ansible_connection: ansible.netcommon.network_cli`. For your own profile, name the platform whose Ansible plugin should talk to it.
+
+A database that was filled before this setting existed does not have it. Add it to those profiles with `PUT /profiles/{name}`, or delete the database to start over.
 
 ## Profiles
 

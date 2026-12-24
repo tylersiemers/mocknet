@@ -1,6 +1,7 @@
 name: cisco-ios
 vendor: Cisco
 os: IOS
+ansible_network_os: cisco.ios.ios
 ssh_version: Cisco-1.25
 initial_mode: privileged
 modes:
