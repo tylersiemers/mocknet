@@ -7,19 +7,30 @@ RUN npm ci
 COPY web ./
 RUN npm run build
 
+# MockNet's crates without their code, which leaves only their dependencies.
+FROM rust:1-slim-trixie AS manifests
+WORKDIR /src
+COPY crates crates
+RUN find crates -type f ! -name Cargo.toml ! -path '*/src/lib.rs' ! -path '*/src/main.rs' -delete \
+    && for file in crates/*/src/lib.rs; do : > "$file"; done \
+    && for file in crates/*/src/main.rs; do echo 'fn main() {}' > "$file"; done
+
 FROM rust:1-slim-trixie AS server
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY vendor vendor
+# Compiling the dependencies takes most of the time. This layer is only built
+# again when they change.
+COPY --from=manifests /src/crates crates
+RUN cargo build --release --locked -p mocknet-server
 COPY crates crates
 # The MCP server hands these to agents.
 COPY AGENTS.md CONTRIBUTING.md ./
 COPY docs docs
-# The caches make the next build faster. They are not part of the image, so the
-# result is copied out of them.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p mocknet-server \
+# Cargo goes by the time of a change, and the code can be older than the layer
+# above.
+RUN find crates -name '*.rs' -exec touch {} + \
+    && cargo build --release --locked -p mocknet-server \
     && cp target/release/mocknet-server /usr/local/bin/
 
 FROM debian:trixie-slim

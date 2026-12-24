@@ -31,6 +31,8 @@ jobs:
           context: .
           load: true
           tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
       - run: docker/smoke-test.sh
       # Everything from here on publishes.
       - if: github.event_name == 'push'
