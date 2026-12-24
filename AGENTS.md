@@ -13,7 +13,7 @@ MockNet simulates network devices over SSH. Each device has its own address, hos
 
 ## Connect
 
-MockNet has to be running. In its repository, `docker compose up --build` starts it. Without Docker, `cargo run --release -p mocknet-server` does, which needs Rust. With Docker, clients on the computer reach only the ports 20000 to 20099 unless `MOCKNET_PORTS` says otherwise; see `docs/docker.md` in the repository.
+MockNet has to be running. In its repository, `docker compose up` starts it. `README.md` has a `docker run` command that needs no repository. Without Docker, `cargo run --release -p mocknet-server` does, which needs Rust. With Docker, clients on the computer reach only the ports 20000 to 20099 unless `MOCKNET_PORTS` says otherwise; see `docs/docker.md` in the repository.
 
 - **MCP:** `http://127.0.0.1:8080/mcp` (Streamable HTTP). In Claude Code: `claude mcp add --transport http mocknet http://127.0.0.1:8080/mcp`. For other clients, see [docs/mcp.md](docs/mcp.md).
 - **REST:** `http://127.0.0.1:8080/api/v1`, described in `/api/v1/openapi.json` and [docs/api.md](docs/api.md).

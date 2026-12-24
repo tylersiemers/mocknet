@@ -1,11 +1,13 @@
 # Docker
 
-This is the easiest way to run MockNet. The image contains the server, the web UI and the built-in profiles. Building it needs nothing but Docker and takes some minutes the first time.
+This is the easiest way to run MockNet. The image contains the server, the web UI and the built-in profiles. It is published as `ghcr.io/tylersiemers/mocknet`, for Intel/AMD and ARM, and always matches the `main` branch. The quick start in the [README](../README.md#quick-start) runs it with a single command. The Compose files described here are in this repository, so clone it first.
+
+To update, run `docker compose pull`. To build the image yourself, for example after changing the code, add `--build` to `docker compose up`. That needs nothing but Docker and takes some minutes the first time.
 
 ## Port mode
 
 ```sh
-docker compose up --build
+docker compose up
 ```
 
 The web UI is at <http://127.0.0.1:8080>, and there are ten devices from port 20000: `ssh -p 20000 admin@127.0.0.1`, password `mocknet`. Only this computer can reach them. That is also why you can ignore the warning at startup that the API has no login, unless you change the ports in `compose.yaml`.
@@ -29,7 +31,7 @@ Docker needs time and memory for each published port. For thousands of devices, 
 ## IP mode
 
 ```sh
-docker compose -f compose.ip-mode.yaml up --build
+docker compose -f compose.ip-mode.yaml up
 ```
 
 This gives devices the addresses 10.50.0.1, 10.50.0.2 and so on, all on port 22. The container runs as root with the capability `NET_ADMIN`, which it needs to add a route inside its own network. The web UI is at <http://127.0.0.1:8080> again, so stop the port mode container first.

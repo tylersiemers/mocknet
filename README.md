@@ -17,15 +17,15 @@ MockNet does not forward traffic or run routing protocols, and it has no SNMP, N
 
 ## Quick start
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) and Git, nothing else.
+You need [Docker](https://docs.docker.com/get-started/get-docker/), nothing else.
 
 ```sh
-git clone https://github.com/tylersiemers/mocknet.git
-cd mocknet
-docker compose up --build
+docker run --rm -it --name mocknet \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:20000-20099:20000-20099 \
+  -v mocknet-data:/data ghcr.io/tylersiemers/mocknet
 ```
 
-The first start builds MockNet, which takes some minutes. Then open the web UI at <http://127.0.0.1:8080>, or log in to a simulated Cisco switch from another terminal. The password is `mocknet`:
+Then open the web UI at <http://127.0.0.1:8080>, or log in to a simulated Cisco switch from another terminal. The password is `mocknet`:
 
 ```sh
 ssh -p 20000 admin@127.0.0.1 "show version"
@@ -45,7 +45,7 @@ Leave out `"show version"` for an interactive session; `exit` ends it. Ten devic
 | 20003 | mynewos, the invented vendor | `display system` | `bye` |
 | 20004 | Nokia SR OS | `show version` | `logout` |
 
-Ctrl-C stops MockNet. Your devices and profiles are kept for the next start; `docker compose down -v` deletes them. [docs/docker.md](docs/docker.md) has more, such as using your own configuration. To run MockNet without Docker, [build it from source](#build-from-source).
+Ctrl-C stops MockNet. Your devices and profiles are kept for the next start; `docker volume rm mocknet-data` deletes them. To update, run `docker pull ghcr.io/tylersiemers/mocknet`. [docs/docker.md](docs/docker.md) has more, such as Docker Compose and using your own configuration. To run MockNet without Docker, [build it from source](#build-from-source).
 
 ### Create more devices
 
@@ -66,7 +66,7 @@ These devices accept any username and password. Export the list for the tool you
 curl "http://127.0.0.1:8080/api/v1/devices/export?format=csv"
 ```
 
-The Docker setup opens 100 ports, enough for 100 devices. [docs/docker.md](docs/docker.md#port-mode) shows how to open more, and what to use for thousands.
+The command above opens 100 ports, enough for 100 devices. [docs/docker.md](docs/docker.md#port-mode) shows how to open more, and what to use for thousands.
 
 ### Connect an AI agent
 
@@ -84,7 +84,7 @@ By default only your own computer can reach MockNet. The web UI, the API and the
 
 ## Build from source
 
-Without Docker, you need stable [Rust](https://rustup.rs) 1.89 or later and, for the web UI, [Node.js](https://nodejs.org) 22.12 or later.
+To run MockNet without Docker, clone this repository. You need stable [Rust](https://rustup.rs) 1.89 or later and, for the web UI, [Node.js](https://nodejs.org) 22.12 or later.
 
 ```sh
 (cd web && npm ci && npm run build)       # optional: the web UI; again after each update
@@ -97,7 +97,7 @@ This starts the four devices in [mocknet.yaml](mocknet.yaml), on the ports 20000
 
 Built from source, MockNet reads `mocknet.yaml`, or the file you name as its only argument. In Docker, it reads [docker/mocknet.yaml](docker/mocknet.yaml), and [docs/docker.md](docs/docker.md#port-mode) shows how to use your own.
 
-On the first start, it fills a database with the profiles in `profiles/` and the devices in the configuration file. From then on the database counts, and editing those profiles and devices in the files changes nothing. To start over, stop MockNet and delete the database: `docker compose down -v` in Docker, or the files `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
+On the first start, it fills a database with the profiles in `profiles/` and the devices in the configuration file. From then on the database counts, and editing those profiles and devices in the files changes nothing. To start over, stop MockNet and delete the database. With `docker run` that is the volume `mocknet-data`, with Compose `docker compose down -v` deletes it, and without Docker it is the files `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
 
 | Setting | Meaning |
 |---|---|
