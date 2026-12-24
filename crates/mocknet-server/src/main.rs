@@ -1,5 +1,6 @@
 //! The MockNet server.
 
+mod check;
 mod config;
 
 use std::error::Error;
@@ -26,6 +27,9 @@ async fn main() -> ExitCode {
 
     let mut args = std::env::args_os().skip(1);
     let path = args.next().unwrap_or_else(|| "mocknet.yaml".into());
+    if path == "check-profiles" {
+        return check::run(args);
+    }
     if args.next().is_some() {
         error!("usage: mocknet-server [CONFIG]");
         return ExitCode::FAILURE;

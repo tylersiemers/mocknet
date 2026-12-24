@@ -40,6 +40,7 @@ A line is looked up in the device's own commands, then its profile, then each pa
 - Each word can be abbreviated, as in `sh ver`, if only one command fits. Words that end in a digit cannot, so `Gi1/0/1` never matches `Gi1/0/10`.
 - A nearer level wins even with a weaker match. If a device has the custom command `show versions`, `show version` on that device runs it.
 - A regex must match the whole line, and is not abbreviated.
+- The commands under `paging` print nothing. Some libraries wait for an answer, as Netmiko does on Arista EOS for `Pagination disabled`. For those, leave `paging` out and add the command with its output.
 
 ## Templates
 

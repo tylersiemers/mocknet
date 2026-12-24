@@ -3,6 +3,7 @@
 //! This crate knows nothing about the network or storage.
 
 mod commands;
+mod contribution;
 mod device;
 mod faults;
 mod filter;
@@ -15,6 +16,7 @@ mod session;
 mod template;
 
 pub use commands::CommandSource;
+pub use contribution::{check_contribution, check_update};
 pub use device::{Credentials, Device, DeviceError, DeviceSpec, LiveDevice};
 pub use faults::{
     Admission, Delay, Dice, EffectiveFaults, FaultPolicy, Faults, SlowOutput, effective_faults,
