@@ -91,7 +91,8 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
     let devices = fleet.devices().len();
     if !config.api.ip().is_loopback() {
         warn!(
-            "the API has no login, and other computers can reach it at {}",
+            "the API has no login and listens on {}: whoever can reach that address can change \
+             everything. In Docker, only the ports that you publish can be reached",
             config.api
         );
     }
