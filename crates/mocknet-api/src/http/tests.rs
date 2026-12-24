@@ -1,5 +1,6 @@
 use std::net::Ipv4Addr;
 use std::path::Path as FilePath;
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -532,8 +533,11 @@ async fn an_abandoned_request_still_finishes_its_edit() {
     let api = Api::new().await;
     let device = json!({ "hostname": "one", "profile": "base", "port": free_port() });
     let device = serde_json::from_value(device).unwrap();
-    let create = api.fleet.create(vec![device], Vec::new());
-    assert!(tokio::time::timeout(Duration::ZERO, create).await.is_err());
+    let mut create = Box::pin(api.fleet.create(vec![device], Vec::new()));
+    // Start the edit, but give up before it can finish.
+    let started = std::future::poll_fn(|cx| Poll::Ready(create.as_mut().poll(cx).is_pending()));
+    assert!(started.await);
+    drop(create);
     // Edits are made one at a time, so this one waits for the first.
     api.device(json!({ "hostname": "two", "profile": "base", "port": free_port() }))
         .await;
