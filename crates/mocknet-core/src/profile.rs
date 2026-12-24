@@ -193,6 +193,55 @@ impl ProfileSource {
         &self.commands
     }
 
+    /// This profile's own `generate` patterns, by variable.
+    pub(crate) fn patterns(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.variables
+            .iter()
+            .filter_map(|(name, variable)| match variable {
+                VariableSource::Generated(source) => {
+                    Some((name.as_str(), source.generate.as_str()))
+                }
+                VariableSource::Value(_) => None,
+            })
+    }
+
+    /// Every text of this profile that a client can see, with its place.
+    /// Variables for versions are left out, because they can look like IP
+    /// addresses.
+    pub(crate) fn texts(&self) -> Vec<(String, &str)> {
+        let mut texts = Vec::new();
+        let single = [
+            ("ssh_version", &self.ssh_version),
+            (BANNER, &self.login_banner),
+            ("unknown_command", &self.unknown_command),
+        ];
+        for (place, text) in single {
+            texts.extend(text.iter().map(|text| (place.to_owned(), text.as_str())));
+        }
+        for (name, mode) in &self.modes {
+            texts.push((prompt_place(name), &mode.prompt));
+            let error = mode.unknown_command.iter();
+            texts.extend(error.map(|text| (unknown_place(name), text.as_str())));
+        }
+        for transition in &self.transitions {
+            let place = format!("transition {}", transition.command);
+            texts.push((place, &transition.output));
+        }
+        for (name, variable) in &self.variables {
+            let text = match variable {
+                VariableSource::Value(value) => value,
+                VariableSource::Generated(GeneratedSource { generate }) => generate,
+            };
+            if !name.contains("version") {
+                texts.push((format!("variable `{name}`"), text));
+            }
+        }
+        for command in &self.commands {
+            texts.push((format!("command {}", command.r#match), &command.output));
+        }
+        texts
+    }
+
     /// Fills in what this profile leaves out. Commands are not copied, because
     /// each profile's commands stay a separate resolution level.
     fn inherit(&mut self, parent: &Self) {

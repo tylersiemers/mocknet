@@ -1,0 +1,36 @@
+name: Request a vendor
+description: Ask for a vendor, an OS or a command that MockNet does not have yet
+title: "Vendor: "
+labels: [help wanted]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please do not paste output from real devices or vendor manuals. The names of the commands are enough.
+
+        Your AI agent may be able to write the profile right away: see [CONTRIBUTING.md](https://github.com/tylersiemers/mocknet/blob/main/CONTRIBUTING.md).
+  - type: input
+    id: vendor
+    attributes:
+      label: Vendor, OS and model
+      placeholder: Arista, EOS, 7050X3
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands
+      description: What your tool or script sends, one per line. The MockNet dashboard lists them under "Unmatched commands".
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: Tool under test
+      description: For example Netmiko, Ansible, or the name of your inventory system.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: For example what the prompt looks like, or which fields your tool reads.

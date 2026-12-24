@@ -4,7 +4,7 @@ use rmcp::model::{
     Resource, ResourceContents, Skill, SkillFrontmatter, SkillResource, SkillResources,
 };
 
-/// `docs/...` links in AGENTS.md lead to the other files from here, too.
+/// Links in AGENTS.md lead to the other files from here, too.
 pub const URI: &str = "skill://mocknet/SKILL.md";
 
 const MARKDOWN: &str = "text/markdown";
@@ -17,8 +17,13 @@ macro_rules! file {
 
 /// Address, title and content. The build puts them into the program, because it
 /// also runs without the repository.
-const FILES: [(&str, &str, &str); 5] = [
+const FILES: [(&str, &str, &str); 6] = [
     (URI, "How to use MockNet", file!("AGENTS.md")),
+    (
+        "skill://mocknet/CONTRIBUTING.md",
+        "Contributing profiles",
+        file!("CONTRIBUTING.md"),
+    ),
     (
         "skill://mocknet/docs/api.md",
         "The REST API",
@@ -102,7 +107,7 @@ mod tests {
     fn the_skill_contains_every_document_that_agents_md_links_to() {
         for link in FILES[0].2.split("](").skip(1) {
             let link = link.split([')', '#']).next().unwrap();
-            if link.starts_with("docs/") {
+            if !link.contains("://") {
                 let uri = format!("skill://mocknet/{link}");
                 assert!(BundledSkill::new().read(&uri).is_some(), "{link}");
             }
@@ -116,6 +121,7 @@ mod tests {
             let folder = Path::new(ROOT).join(folder);
             let text = std::fs::read_to_string(folder.join("SKILL.md")).unwrap();
             assert_eq!(text, FILES[0].2);
+            assert!(folder.join("CONTRIBUTING.md").exists());
             assert!(folder.join("docs/profiles.md").exists());
         }
     }

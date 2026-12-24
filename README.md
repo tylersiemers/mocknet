@@ -78,6 +78,14 @@ claude mcp add --transport http mocknet http://127.0.0.1:8080/mcp
 
 [docs/mcp.md](docs/mcp.md) covers other clients. [AGENTS.md](AGENTS.md) tells agents how to use MockNet.
 
+### Add your vendor
+
+MockNet gets better with every vendor that people add, and you do not have to write the YAML yourself. Connect your agent and ask it:
+
+> Write a MockNet profile for Arista EOS that my inventory tool can work with, and open a pull request.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the steps, for agents and people. If you would rather have somebody else write it, [request a vendor](https://github.com/tylersiemers/mocknet/issues/new?template=vendor.yml). The [profiles](profiles) folder shows which ones are there.
+
 ## Safety
 
 By default only your own computer can reach MockNet. The web UI, the API and the MCP server have **no login**, so think before you open them to a network. What clients type is only compared with mock data and never executed.
@@ -136,7 +144,7 @@ Automated tests log in with OpenSSH, Paramiko, Netmiko and Scrapli on Linux. The
 
 ## Development
 
-[CLAUDE.md](CLAUDE.md) is the original specification, with the design rules and what is out of scope. [CONTRIBUTING.md](CONTRIBUTING.md) says what mock output may be added to this repository.
+[CLAUDE.md](CLAUDE.md) is the original specification, with the design rules and what is out of scope. [CONTRIBUTING.md](CONTRIBUTING.md) says how to add a vendor and what mock output may be added. GitHub runs these checks on every pull request, except the browser tests.
 
 Run these checks after a change:
 

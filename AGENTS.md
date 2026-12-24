@@ -1,6 +1,6 @@
 ---
 name: mocknet
-description: Run and control MockNet, which simulates up to 10,000 network devices over SSH with mock output. Use it to create or change simulated devices, write vendor profiles, add missing command output, inject delays and faults, or test an inventory, discovery or automation tool against a fake network, through MockNet's MCP tools or REST API.
+description: Run and control MockNet, which simulates up to 10,000 network devices over SSH with mock output. Use it to create or change simulated devices, write vendor profiles and contribute them, add missing command output, inject delays and faults, or test an inventory, discovery or automation tool against a fake network, through MockNet's MCP tools or REST API.
 ---
 
 # MockNet
@@ -38,6 +38,8 @@ Both do the same. The MCP tools are named after the API's operation IDs. Prefer 
 
 **Add a vendor.** Start from `export_profile` of a similar one. Try the draft with `preview_profile`, which saves nothing, then `create_profile`. The format is in [docs/profiles.md](docs/profiles.md). A new vendor never needs a Rust change.
 
+**Contribute a vendor or a command.** Profiles that others can use are welcome in MockNet itself, as a pull request to <https://github.com/tylersiemers/mocknet>. When the user asks for that, follow [CONTRIBUTING.md](CONTRIBUTING.md) from step 1. When you have written a profile for the user's own MockNet, you may offer it once. A pull request is public and carries the user's name: show them the profile, and open it only after they agree. Leave out everything that comes from their real network.
+
 **Make devices misbehave.** `create_fault_policy`, for example with `{"name": "slow lab", "tags": ["lab"], "faults": {"delay": {"min_ms": 200, "max_ms": 2000}}}`. `restart_faults` repeats the same random faults for a second run. Delete the policy afterwards. See [docs/faults.md](docs/faults.md).
 
 **Give the inventory to the system under test.** `export_devices` with `format` set to `csv`, `json` or `ansible`. It includes the generated serial numbers, so that you can compare them with what the system found.
@@ -58,5 +60,5 @@ Both do the same. The MCP tools are named after the API's operation IDs. Prefer 
 This part is only for changes to MockNet itself, in its repository. `CLAUDE.md` is the specification and holds the working rules; read it first. `README.md` lists the checks to run.
 
 - Tools come from the API: a new route in `crates/mocknet-api/src/http` with an `operation_id` is a new MCP tool. A test fails until it is covered, and until `npm run types` in `web/` has updated the generated types.
-- Write the mock output of built-in profiles yourself, as `CONTRIBUTING.md` explains.
+- `CONTRIBUTING.md` has the rules for built-in profiles. `cargo run -p mocknet-server -- check-profiles` checks them.
 - This file is also the skill `mocknet`. `.claude/skills/mocknet` and `.agents/skills/mocknet` link to it, and the MCP server serves it, so edit only this file.

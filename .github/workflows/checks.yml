@@ -1,0 +1,62 @@
+# Checks every pull request, including those from strangers. Nothing here may
+# need a secret or more than read access, and the trigger must stay
+# `pull_request`: `pull_request_target` would hand secrets to their code.
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  profiles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request is checked out merged; the commit before is main's.
+          fetch-depth: 2
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked -p mocknet-server
+      - run: |
+          mkdir "$RUNNER_TEMP/published"
+          git archive HEAD^1 profiles | tar -x -C "$RUNNER_TEMP/published"
+          target/debug/mocknet-server check-profiles profiles "$RUNNER_TEMP/published/profiles"
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r tests/clients/requirements.txt
+          .venv/bin/pytest tests/clients
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test

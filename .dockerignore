@@ -1,6 +1,7 @@
 # Only what the image is built from.
 *
 !AGENTS.md
+!CONTRIBUTING.md
 !LICENSE
 !Cargo.toml
 !Cargo.lock
