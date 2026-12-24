@@ -59,7 +59,7 @@ pub struct ExportedDevice {
 /// `generated_serial`. The Ansible inventory has a group for each profile and,
 /// with the prefix `tag_`, for each tag. It sets the platform and connection
 /// type of devices whose profile has `ansible_network_os`.
-#[utoipa::path(get, path = "/devices/export", tag = "devices",
+#[utoipa::path(get, operation_id = "export_devices", path = "/devices/export", tag = "devices",
     params(ExportRequest, DeviceFilter),
     responses(
         (status = 200, content(

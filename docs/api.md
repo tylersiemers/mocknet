@@ -1,6 +1,6 @@
 # API
 
-The API is at `http://127.0.0.1:8080/api/v1` and speaks JSON. `/api/v1/openapi.json` describes every request and answer in OpenAPI format. An error is `{"error": "what went wrong"}`.
+The API is at `http://127.0.0.1:8080/api/v1` and speaks JSON. `/api/v1/openapi.json` describes every request and answer in OpenAPI format. An error is `{"error": "what went wrong"}`. Agents can use the same operations as [MCP tools](mcp.md).
 
 A change is checked in full, then stored, then applied. If any part of it is not possible, nothing changes. Open SSH sessions stay connected and use the new settings from their next command on. Only disabling or deleting a device drops its sessions.
 

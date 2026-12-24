@@ -35,7 +35,7 @@
           "live"
         ],
         "summary": "List the most-used commands since the server started.",
-        "operationId": "top_commands",
+        "operationId": "list_top_commands",
         "parameters": [
           {
             "name": "limit",
@@ -70,7 +70,7 @@
           "live"
         ],
         "summary": "List the commands that got the unknown-command error: missing mock data.",
-        "operationId": "unmatched_commands",
+        "operationId": "list_unmatched_commands",
         "parameters": [
           {
             "name": "limit",
@@ -506,7 +506,7 @@
         ],
         "summary": "Export the devices that match, for the system under test.",
         "description": "CSV has one more column for each generated value, such as\n`generated_serial`. The Ansible inventory has a group for each profile and,\nwith the prefix `tag_`, for each tag. It sets the platform and connection\ntype of devices whose profile has `ansible_network_os`.",
-        "operationId": "devices",
+        "operationId": "export_devices",
         "parameters": [
           {
             "name": "format",
@@ -796,7 +796,7 @@
           "devices"
         ],
         "summary": "List what clients last did on a device, newest first.",
-        "operationId": "device_activity",
+        "operationId": "read_device_activity",
         "parameters": [
           {
             "name": "id",
@@ -1011,7 +1011,7 @@
           "custom commands"
         ],
         "summary": "List every command of a device: its own, its profile's, then each parent\nprofile's.",
-        "operationId": "effective_commands",
+        "operationId": "list_effective_commands",
         "parameters": [
           {
             "name": "id",
@@ -1117,7 +1117,7 @@
         ],
         "summary": "Watch metrics and sessions as Server-Sent Events.",
         "description": "There is one event a second, named `update`. It lists at most 50 session\nevents, however many there were.",
-        "operationId": "events",
+        "operationId": "watch_events",
         "responses": {
           "200": {
             "description": "The data of each event",
@@ -1138,7 +1138,7 @@
           "faults"
         ],
         "summary": "Count the faults that were injected since the server started.",
-        "operationId": "injected_faults",
+        "operationId": "read_injected_faults",
         "responses": {
           "200": {
             "content": {
@@ -1435,7 +1435,7 @@
           "live"
         ],
         "summary": "The load over the last second, as in the latest live event.",
-        "operationId": "current",
+        "operationId": "read_metrics",
         "responses": {
           "200": {
             "content": {
@@ -1455,7 +1455,7 @@
           "live"
         ],
         "summary": "The load of the last five minutes, second by second, oldest first.",
-        "operationId": "history",
+        "operationId": "read_metrics_history",
         "responses": {
           "200": {
             "content": {
@@ -1806,7 +1806,7 @@
           "live"
         ],
         "summary": "Metrics for Prometheus.",
-        "operationId": "prometheus",
+        "operationId": "read_prometheus_metrics",
         "responses": {
           "200": {
             "content": {

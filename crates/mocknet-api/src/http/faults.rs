@@ -171,7 +171,7 @@ pub async fn change_devices(
 }
 
 /// Count the faults that were injected since the server started.
-#[utoipa::path(get, operation_id = "injected_faults", path = "/faults/injected", tag = "faults",
+#[utoipa::path(get, operation_id = "read_injected_faults", path = "/faults/injected", tag = "faults",
     responses((status = 200, body = FaultCounts)))]
 pub async fn injected(State(state): State<ApiState>) -> Json<FaultCounts> {
     Json(state.activity.fault_counts())

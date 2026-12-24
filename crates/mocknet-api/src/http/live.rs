@@ -23,7 +23,7 @@ const DEFAULT_LIMIT: usize = 20;
 ///
 /// There is one event a second, named `update`. It lists at most 50 session
 /// events, however many there were.
-#[utoipa::path(get, path = "/events", tag = "live",
+#[utoipa::path(get, operation_id = "watch_events", path = "/events", tag = "live",
     responses((status = 200, content_type = "text/event-stream",
         description = "The data of each event", body = Update)))]
 pub async fn events(
@@ -37,14 +37,14 @@ pub async fn events(
 }
 
 /// The load over the last second, as in the latest live event.
-#[utoipa::path(get, path = "/metrics", tag = "live",
+#[utoipa::path(get, operation_id = "read_metrics", path = "/metrics", tag = "live",
     responses((status = 200, body = Metrics)))]
 pub async fn current(State(state): State<ApiState>) -> Json<Metrics> {
     Json(state.live.latest().metrics.clone())
 }
 
 /// The load of the last five minutes, second by second, oldest first.
-#[utoipa::path(get, path = "/metrics/history", tag = "live",
+#[utoipa::path(get, operation_id = "read_metrics_history", path = "/metrics/history", tag = "live",
     responses((status = 200, body = Vec<Metrics>)))]
 pub async fn history(State(state): State<ApiState>) -> Json<Vec<Metrics>> {
     Json(state.live.history())
@@ -58,7 +58,7 @@ pub struct CommandsRequest {
 }
 
 /// List the most-used commands since the server started.
-#[utoipa::path(get, path = "/commands/top", tag = "live",
+#[utoipa::path(get, operation_id = "list_top_commands", path = "/commands/top", tag = "live",
     params(CommandsRequest),
     responses((status = 200, body = Vec<CommandCount>)))]
 pub async fn top_commands(
@@ -70,7 +70,7 @@ pub async fn top_commands(
 }
 
 /// List the commands that got the unknown-command error: missing mock data.
-#[utoipa::path(get, path = "/commands/unmatched", tag = "live",
+#[utoipa::path(get, operation_id = "list_unmatched_commands", path = "/commands/unmatched", tag = "live",
     params(CommandsRequest),
     responses((status = 200, body = Vec<CommandCount>)))]
 pub async fn unmatched_commands(
@@ -93,7 +93,7 @@ pub struct ForgetRequest {
 
 /// Forget the unmatched commands, or one of them, for example after adding the
 /// missing data.
-#[utoipa::path(delete, path = "/commands/unmatched", tag = "live",
+#[utoipa::path(delete, operation_id = "clear_unmatched_commands", path = "/commands/unmatched", tag = "live",
     params(ForgetRequest),
     responses(
         (status = 204),
@@ -113,7 +113,7 @@ pub async fn clear_unmatched_commands(
 }
 
 /// Metrics for Prometheus.
-#[utoipa::path(get, path = "/metrics", tag = "live",
+#[utoipa::path(get, operation_id = "read_prometheus_metrics", path = "/metrics", tag = "live",
     responses((status = 200, body = String, content_type = "text/plain")))]
 pub async fn prometheus(State(state): State<ApiState>) -> impl IntoResponse {
     let content_type = "text/plain; version=0.0.4; charset=utf-8";

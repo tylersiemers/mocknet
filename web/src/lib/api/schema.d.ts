@@ -29,7 +29,7 @@ export interface paths {
             cookie?: never;
         };
         /** List the most-used commands since the server started. */
-        get: operations["top_commands"];
+        get: operations["list_top_commands"];
         put?: never;
         post?: never;
         delete?: never;
@@ -46,7 +46,7 @@ export interface paths {
             cookie?: never;
         };
         /** List the commands that got the unknown-command error: missing mock data. */
-        get: operations["unmatched_commands"];
+        get: operations["list_unmatched_commands"];
         put?: never;
         post?: never;
         /**
@@ -127,7 +127,7 @@ export interface paths {
          *     with the prefix `tag_`, for each tag. It sets the platform and connection
          *     type of devices whose profile has `ansible_network_os`.
          */
-        get: operations["devices"];
+        get: operations["export_devices"];
         put?: never;
         post?: never;
         delete?: never;
@@ -180,7 +180,7 @@ export interface paths {
             cookie?: never;
         };
         /** List what clients last did on a device, newest first. */
-        get: operations["device_activity"];
+        get: operations["read_device_activity"];
         put?: never;
         post?: never;
         delete?: never;
@@ -219,7 +219,7 @@ export interface paths {
          * List every command of a device: its own, its profile's, then each parent
          *     profile's.
          */
-        get: operations["effective_commands"];
+        get: operations["list_effective_commands"];
         put?: never;
         post?: never;
         delete?: never;
@@ -257,7 +257,7 @@ export interface paths {
          * @description There is one event a second, named `update`. It lists at most 50 session
          *     events, however many there were.
          */
-        get: operations["events"];
+        get: operations["watch_events"];
         put?: never;
         post?: never;
         delete?: never;
@@ -274,7 +274,7 @@ export interface paths {
             cookie?: never;
         };
         /** Count the faults that were injected since the server started. */
-        get: operations["injected_faults"];
+        get: operations["read_injected_faults"];
         put?: never;
         post?: never;
         delete?: never;
@@ -371,7 +371,7 @@ export interface paths {
             cookie?: never;
         };
         /** The load over the last second, as in the latest live event. */
-        get: operations["current"];
+        get: operations["read_metrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -388,7 +388,7 @@ export interface paths {
             cookie?: never;
         };
         /** The load of the last five minutes, second by second, oldest first. */
-        get: operations["history"];
+        get: operations["read_metrics_history"];
         put?: never;
         post?: never;
         delete?: never;
@@ -496,7 +496,7 @@ export interface paths {
             cookie?: never;
         };
         /** Metrics for Prometheus. */
-        get: operations["prometheus"];
+        get: operations["read_prometheus_metrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1099,7 +1099,7 @@ export interface operations {
             };
         };
     };
-    top_commands: {
+    list_top_commands: {
         parameters: {
             query?: {
                 /** @description At most 1000. The default is 20. */
@@ -1121,7 +1121,7 @@ export interface operations {
             };
         };
     };
-    unmatched_commands: {
+    list_unmatched_commands: {
         parameters: {
             query?: {
                 /** @description At most 1000. The default is 20. */
@@ -1400,7 +1400,7 @@ export interface operations {
             };
         };
     };
-    devices: {
+    export_devices: {
         parameters: {
             query: {
                 format: "csv" | "json" | "ansible";
@@ -1567,7 +1567,7 @@ export interface operations {
             };
         };
     };
-    device_activity: {
+    read_device_activity: {
         parameters: {
             query?: never;
             header?: never;
@@ -1709,7 +1709,7 @@ export interface operations {
             };
         };
     };
-    effective_commands: {
+    list_effective_commands: {
         parameters: {
             query?: never;
             header?: never;
@@ -1780,7 +1780,7 @@ export interface operations {
             };
         };
     };
-    events: {
+    watch_events: {
         parameters: {
             query?: never;
             header?: never;
@@ -1800,7 +1800,7 @@ export interface operations {
             };
         };
     };
-    injected_faults: {
+    read_injected_faults: {
         parameters: {
             query?: never;
             header?: never;
@@ -2043,7 +2043,7 @@ export interface operations {
             };
         };
     };
-    current: {
+    read_metrics: {
         parameters: {
             query?: never;
             header?: never;
@@ -2062,7 +2062,7 @@ export interface operations {
             };
         };
     };
-    history: {
+    read_metrics_history: {
         parameters: {
             query?: never;
             header?: never;
@@ -2339,7 +2339,7 @@ export interface operations {
             };
         };
     };
-    prometheus: {
+    read_prometheus_metrics: {
         parameters: {
             query?: never;
             header?: never;
