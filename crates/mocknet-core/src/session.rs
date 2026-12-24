@@ -213,7 +213,7 @@ impl Session {
             }
             Lookup::Found(Action::DisablePaging, _) => {
                 self.rows = None;
-                String::new()
+                profile.paging_off(&self.variables(device, None))?
             }
             Lookup::Found(Action::Enter { mode, output }, _) => {
                 let text = match output {
@@ -235,7 +235,11 @@ impl Session {
                     return Ok(None);
                 };
                 self.rows = Some(rows).filter(|rows| *rows > 0 && self.has_terminal);
-                String::new()
+                if rows == 0 {
+                    profile.paging_off(&self.variables(device, None))?
+                } else {
+                    String::new()
+                }
             }
         };
         Ok(Some(self.output(Origin::BuiltIn, text)))
@@ -324,7 +328,17 @@ commands:
         commands: &[(&str, &str)],
         variables: &[(&str, &str)],
     ) -> Session {
-        let sources = [BASE, CHILD].map(|yaml| ProfileSource::from_yaml(yaml).unwrap());
+        session_of(BASE, id, commands, variables)
+    }
+
+    /// A session on a device of `child`, whose parent is `base`.
+    fn session_of(
+        base: &str,
+        id: u32,
+        commands: &[(&str, &str)],
+        variables: &[(&str, &str)],
+    ) -> Session {
+        let sources = [base, CHILD].map(|yaml| ProfileSource::from_yaml(yaml).unwrap());
         let profiles = compile_all(sources).unwrap();
         let spec = DeviceSpec {
             id,
@@ -414,6 +428,27 @@ commands:
             from("base"),
             "an exact match still counts"
         );
+    }
+
+    #[test]
+    fn turning_paging_off_can_print_a_message() {
+        let base = BASE.replace(
+            "  length_command: terminal length\n",
+            "  length_command: screen size\n  disable_output: No paging on {{ hostname }}\n",
+        );
+        let mut s = session_of(&base, 1, &[], &[]);
+        s.attach_terminal(10);
+        let message = (Origin::BuiltIn, "No paging on dev-1\n".to_owned());
+        assert_eq!(
+            run(&mut s, "screen size 5"),
+            (Origin::BuiltIn, String::new())
+        );
+        assert_eq!(page(&mut s, "show clock"), Some(4));
+        assert_eq!(run(&mut s, "screen size 0"), message);
+        assert_eq!(page(&mut s, "show clock"), None);
+        s.attach_terminal(10);
+        assert_eq!(run(&mut s, "term len 0"), message);
+        assert_eq!(page(&mut s, "show clock"), None);
     }
 
     #[test]

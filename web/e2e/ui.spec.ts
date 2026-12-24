@@ -257,7 +257,7 @@ test("a built-in profile is edited, restored, deleted and brought back", async (
   });
   await page.goto("/profiles/");
   await expect(row(page, "mynewos-edge")).toContainText("Built-in Edited");
-  await expect(row(page, "cisco-ios")).not.toContainText("Edited");
+  await expect(row(page, "nokia-sros")).not.toContainText("Edited");
   await page.getByRole("link", { name: "mynewos-edge" }).click();
   await page.getByRole("button", { name: "Restore built-in" }).click();
   await dialog(page).getByRole("button", { name: "Restore" }).click();

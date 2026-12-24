@@ -199,6 +199,15 @@ export function GeneralTab({ editor }: { editor: Editor }) {
                 }
               />
             </Field>
+            <Field label="Message when paging is turned off">
+              <Input
+                value={paging.disable_output ?? ""}
+                placeholder="None"
+                onChange={(event) =>
+                  setValue(["paging", "disable_output"], event.target.value || undefined)
+                }
+              />
+            </Field>
           </div>
         )}
       </fieldset>
@@ -233,12 +242,13 @@ export function GeneralTab({ editor }: { editor: Editor }) {
 }
 
 function pagingValue(paging: NonNullable<ProfileSource["paging"]>): Value {
-  const { prompt, default_lines, disable_commands, length_command } = paging;
+  const { prompt, default_lines, disable_commands, length_command, disable_output } = paging;
   return {
     prompt,
     default_lines,
     disable_commands,
     length_command: length_command ?? undefined,
+    disable_output,
   };
 }
 
