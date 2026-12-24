@@ -17,13 +17,16 @@ You are the author of the pull request, so read the profile before you send it.
 1. **See what exists.** Look in [profiles/](https://github.com/tylersiemers/mocknet/tree/main/profiles) and the [open pull requests](https://github.com/tylersiemers/mocknet/pulls). To add to a vendor that is there, change its file. For another model or OS version of it, write a small profile that `extends` it.
 2. **Know what is needed.** The best list of commands is what a real tool sends: run it against a simulated device, and `list_unmatched_commands` or the dashboard shows what is missing. Without a tool, start with the commands for the version, the inventory, the interfaces and the configuration, and with those that automation libraries send at login, such as the ones that turn paging off.
 3. **Write it.** The format is in [docs/profiles.md](docs/profiles.md). Follow the [rules for mock output](#mock-output).
-4. **Try it.** `preview_profile` checks a draft without saving it. Then save it with `create_profile`, create a device, and log in with a real client: `ssh -p <port> admin@127.0.0.1`. Check the prompt, every mode, logging out, and an unknown command. If an automation library such as Netmiko supports the vendor, log in with it, too: it can wait for text that you would not miss by hand.
+4. **Try it.** `preview_profile` checks a draft without saving it. Then save it with `create_profile`, create a device, and log in with a real client: `ssh -p <port> admin@127.0.0.1`. Check the prompt, every mode, logging out, and an unknown command. If an automation library such as Netmiko supports the vendor, log in with it, too: it can wait for text that you would not miss by hand. Then see whether tools can read the output. [ntc-templates](https://github.com/networktocode/ntc-templates) has parsers for many commands, and Netmiko runs them with `send_command("show inventory", use_textfsm=True)`. That should return a list with the right values, not text or an error.
 5. **Check it.** Save the profile as `profiles/<name>.yaml` in a fork of this repository, with a name such as `arista-eos`. From the root of the fork, run one of these:
    ```sh
    docker run --rm -v "$PWD/profiles:/profiles:ro" ghcr.io/tylersiemers/mocknet mocknet-server check-profiles /profiles
    cargo run -p mocknet-server -- check-profiles     # with Rust instead of Docker
    ```
-6. **Open a pull request**, one vendor each. Say which commands you added, which tool or client you tried, and what you are not sure about. The same check runs there. Without Git, [create the file on GitHub](https://github.com/tylersiemers/mocknet/new/main/profiles), which makes the fork and the pull request for you.
+6. **Open a pull request**, one vendor each. Say which commands you added, which tool or client you tried, and what you are not sure about. The same check runs there.
+   - With GitHub's command line tool, `gh pr create` opens it.
+   - Without it, push the branch to the fork and open `https://github.com/tylersiemers/mocknet/compare/main...<user>:<branch>?expand=1`. An agent that has no `gh` gives the user this link, with a title and a description to paste. If there is no fork yet, the user makes one [here](https://github.com/tylersiemers/mocknet/fork).
+   - Without Git, [create the file on GitHub](https://github.com/tylersiemers/mocknet/new/main/profiles), which makes the fork and the pull request for you.
 
 ## Mock output
 
