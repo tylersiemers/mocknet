@@ -222,11 +222,18 @@ impl LogThrottle {
 
     fn ready(&self) -> bool {
         let now = self.start.elapsed().as_secs();
-        self.next
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                (now >= next).then_some(now + Self::SECONDS)
-            })
-            .is_ok()
+        let next = self.next.load(Ordering::Relaxed);
+        // Of several tasks that get here at once, one wins the exchange.
+        now >= next
+            && self
+                .next
+                .compare_exchange(
+                    next,
+                    now + Self::SECONDS,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
     }
 }
 

@@ -19,6 +19,7 @@ const BASE: &str = r#"
 name: base
 vendor: Test
 os: TestOS
+ansible_network_os: test.test.test
 initial_mode: user
 modes:
   user: { prompt: "{{ hostname }}>" }
@@ -510,7 +511,10 @@ async fn exports_can_be_loaded_elsewhere() {
 
     let yaml = api.get("/devices/export?format=ansible").await;
     let inventory: Value = serde_saphyr::from_str(yaml.as_str().unwrap()).unwrap();
-    assert_eq!(inventory["all"]["hosts"]["one"]["ansible_port"], port);
+    let host = &inventory["all"]["hosts"]["one"];
+    assert_eq!(host["ansible_port"], port);
+    assert_eq!(host["ansible_network_os"], "test.test.test", "inherited");
+    assert_eq!(host["ansible_connection"], "ansible.netcommon.network_cli");
     assert_eq!(
         inventory["all"]["children"]["tag_lab_1"]["hosts"],
         json!({ "one": {} })
