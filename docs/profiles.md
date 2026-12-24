@@ -1,6 +1,21 @@
 # Writing profiles
 
-A profile is one YAML document. Adding a vendor never needs a Rust change. The files in `profiles/` fill a new database; after that, profiles are [added and changed through the API](api.md#profiles). MockNet checks a profile when it is saved and refuses it if something is wrong. [cisco-ios.yaml](../profiles/cisco-ios.yaml), [nokia-sros.yaml](../profiles/nokia-sros.yaml), [mynewos.yaml](../profiles/mynewos.yaml) and [mynewos-edge.yaml](../profiles/mynewos-edge.yaml) use everything described here.
+A profile is one YAML document. Adding a vendor never needs a Rust change. The files in `profiles/` are the [built-in profiles](#built-in-profiles-and-updates). Add and change profiles in the web UI or [through the API](api.md#profiles). MockNet checks a profile when it is saved and refuses it if something is wrong. [cisco-ios.yaml](../profiles/cisco-ios.yaml), [nokia-sros.yaml](../profiles/nokia-sros.yaml), [mynewos.yaml](../profiles/mynewos.yaml) and [mynewos-edge.yaml](../profiles/mynewos-edge.yaml) use everything described here.
+
+## Built-in profiles and updates
+
+A new version of MockNet can bring new and better built-in profiles. At each start, MockNet compares the files in `profiles/` with its database:
+
+- **New** profiles are added.
+- Profiles that you **did not change** become the new version.
+- Profiles that you **changed** get the new version with your changes on top. Settings, modes, variables, transitions and commands count one by one. If you and the new version changed the same one, yours stays, and the log names it.
+- Profiles that you **deleted** stay deleted, and **your own** profiles are never touched, even if a built-in one has the same name.
+
+If a new version would break one of your devices or profiles, MockNet keeps the version you have, says why in the log and tries again at the next start.
+
+To drop your changes, or to get a deleted profile back, use **Restore** in the web UI or `POST /built-in-profiles/{name}/restore`.
+
+If you and the new version changed neighbouring lines, the comments in that profile can get lost.
 
 ## Settings
 

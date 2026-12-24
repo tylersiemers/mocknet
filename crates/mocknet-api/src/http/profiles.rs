@@ -12,13 +12,26 @@ use utoipa::ToSchema;
 use super::ApiState;
 use super::devices::{Preview, PreviewRequest, answer};
 use super::error::{ApiError, ErrorBody, JsonBody, Path};
+use crate::built_in::BuiltInProfile;
 use crate::fleet::{FleetError, ProfileEntry};
 
 const YAML: &str = "application/yaml";
 
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum Origin {
+    /// It comes with MockNet and is updated with it.
+    BuiltIn,
+    /// It comes with MockNet, and the user changed it. Updates keep the changes.
+    Edited,
+    /// The user made it.
+    Own,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub struct ProfileSummary {
     name: String,
+    origin: Origin,
     /// Parent profile.
     extends: Option<String>,
     vendor: String,
@@ -41,6 +54,11 @@ pub struct ProfileDetail {
 fn summary(entry: &ProfileEntry, devices: usize) -> ProfileSummary {
     ProfileSummary {
         name: entry.source.name().to_owned(),
+        origin: match &entry.base {
+            None => Origin::Own,
+            Some(base) if *base == entry.yaml => Origin::BuiltIn,
+            Some(_) => Origin::Edited,
+        },
         extends: entry.source.extends().map(str::to_owned),
         vendor: entry.compiled.vendor().to_owned(),
         os: entry.compiled.os().to_owned(),
@@ -147,7 +165,33 @@ pub async fn replace(
     Ok(detail(&state, &entry.await?))
 }
 
-/// Delete a profile that no device or other profile uses.
+/// List the profiles that come with this version of MockNet, and how the stored
+/// ones differ. It also names those that were deleted, which can be restored.
+#[utoipa::path(get, operation_id = "list_built_in_profiles", path = "/built-in-profiles", tag = "profiles",
+    responses((status = 200, body = Vec<BuiltInProfile>)))]
+pub async fn list_built_in(State(state): State<ApiState>) -> Json<Vec<BuiltInProfile>> {
+    Json(state.fleet.built_in_profiles())
+}
+
+/// Restore a built-in profile to the version of this release. This drops all
+/// changes to it, or replaces a profile of the same name, or brings back a
+/// deleted one. Its devices change with their next command.
+#[utoipa::path(post, operation_id = "restore_built_in_profile", path = "/built-in-profiles/{name}/restore",
+    tag = "profiles", params(("name" = String, Path)),
+    responses(
+        (status = 200, body = ProfileDetail),
+        (status = 404, body = ErrorBody),
+        (status = 422, description = "The profile would break a device or a child profile", body = ErrorBody)))]
+pub async fn restore(
+    State(state): State<ApiState>,
+    Path(name): Path<String>,
+) -> Result<Json<ProfileDetail>, ApiError> {
+    let entry = state.fleet.restore_profile(name).await?;
+    Ok(detail(&state, &entry))
+}
+
+/// Delete a profile that no device or other profile uses. Updates do not add a
+/// deleted built-in profile again.
 #[utoipa::path(delete, operation_id = "delete_profile", path = "/profiles/{name}", tag = "profiles",
     params(("name" = String, Path)),
     responses(

@@ -51,6 +51,8 @@ fn routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(profiles::read, profiles::replace, profiles::delete))
         .routes(routes!(profiles::export))
         .routes(routes!(profiles::preview))
+        .routes(routes!(profiles::list_built_in))
+        .routes(routes!(profiles::restore))
         .routes(routes!(
             devices::list,
             devices::create,

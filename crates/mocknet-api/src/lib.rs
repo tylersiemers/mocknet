@@ -2,6 +2,7 @@
 
 mod activity;
 mod addressing;
+mod built_in;
 mod bulk;
 mod file_limit;
 mod fleet;
@@ -12,6 +13,7 @@ mod store;
 
 pub use activity::Activity;
 pub use addressing::{Addressing, Network};
+pub use built_in::Shipped;
 pub use file_limit::{FileLimit, TooManyDevices};
 pub use fleet::{Fleet, FleetError, Setup};
 pub use http::{ApiState, openapi, router};

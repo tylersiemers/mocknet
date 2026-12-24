@@ -18,10 +18,11 @@ use tokio::sync::Mutex;
 use tracing::warn;
 
 use crate::addressing::{Addressing, Network};
+use crate::built_in::{self, BuiltInProfile, Shipped};
 use crate::bulk::{self, BulkError};
 use crate::file_limit::{FileLimit, TooManyDevices};
 use crate::model::{BulkDevices, DeviceRecord, DeviceUpdate, NewDevice};
-use crate::store::{Contents, Policies, Store, StoreError};
+use crate::store::{Contents, Policies, Store, StoreError, StoredProfile};
 
 /// Where ports are looked for when a request names none.
 const DEFAULT_FIRST_PORT: u16 = 20000;
@@ -55,7 +56,17 @@ pub struct ProfileEntry {
     pub source: Arc<ProfileSource>,
     /// As the user wrote it, comments included.
     pub yaml: Arc<str>,
+    /// The version of the built-in profile that this started from. `None` if it
+    /// is the user's own.
+    pub base: Option<Arc<str>>,
     pub compiled: Arc<Profile>,
+}
+
+/// A profile that is not compiled yet.
+struct Draft {
+    source: ProfileSource,
+    yaml: Arc<str>,
+    base: Option<Arc<str>>,
 }
 
 #[derive(Debug)]
@@ -292,6 +303,8 @@ fn faults_of(policies: &Policies, record: &DeviceRecord) -> EffectiveFaults {
 pub struct Setup {
     pub seed: u64,
     pub addressing: Addressing,
+    /// The built-in profiles of this release.
+    pub built_in: Shipped,
     pub server: Server,
     pub file_limit: FileLimit,
 }
@@ -345,9 +358,13 @@ impl Fleet {
                 return Err(FleetError::Conflict(message));
             }
         }
-        let named = |(source, yaml): (ProfileSource, String)| (source.name().to_owned(), yaml);
+        let named = |(source, yaml): (ProfileSource, String)| {
+            StoredProfile::built_in(source.name().to_owned(), yaml)
+        };
         Ok(Contents {
             profiles: profiles.into_iter().map(named).collect(),
+            deleted_profiles: BTreeSet::new(),
+            bases_known: true,
             devices,
             next_device_id,
             policies: by_name,
@@ -363,11 +380,23 @@ impl Fleet {
         new: bool,
     ) -> Result<Arc<Self>, FleetError> {
         let mut state = State::default();
-        let mut sources = Vec::new();
-        for (_, yaml) in &contents.profiles {
-            sources.push((ProfileSource::from_yaml(yaml)?, yaml.as_str().into()));
+        let mut updated = Vec::new();
+        let bases_known = contents.bases_known;
+        if !new {
+            let (seed, shipped) = (setup.seed, setup.built_in.clone());
+            (contents, updated) = blocking(move || {
+                if !bases_known {
+                    built_in::find_bases(&mut contents);
+                }
+                let devices = contents.devices.clone();
+                let updated = built_in::update(&mut contents, &shipped, |profiles| {
+                    try_profiles(seed, profiles, &devices)
+                });
+                Ok((contents, updated))
+            })
+            .await?;
         }
-        state.profiles = compile(sources)?;
+        state.profiles = compile(read_profiles(&contents.profiles)?)?;
         let mut moved = Vec::new();
         if let Some(network) = setup.addressing.network() {
             let ids = move_into(network, &mut contents.devices);
@@ -398,9 +427,18 @@ impl Fleet {
         let bindings = bind(&setup.server, open).await?;
         if new {
             store.fill(&contents).await?;
-        } else if !moved.is_empty() {
-            let moved: Vec<DeviceRecord> = moved.into_iter().cloned().collect();
-            store.put_devices(&moved).await?;
+        } else {
+            if !moved.is_empty() {
+                let moved: Vec<DeviceRecord> = moved.into_iter().cloned().collect();
+                store.put_devices(&moved).await?;
+            }
+            if !bases_known {
+                updated.clone_from(&contents.profiles);
+            }
+            if !updated.is_empty() {
+                let deleted = &contents.deleted_profiles;
+                store.update_built_in(&updated, deleted).await?;
+            }
         }
         let fleet = Self {
             setup,
@@ -688,53 +726,102 @@ impl Fleet {
         let fleet = Arc::clone(self);
         finish(async move {
             let mut writer = fleet.writer.lock().await;
-            let name = source.name().to_owned();
-            let (sources, mut records) = {
-                let state = fleet.read();
-                match (state.profiles.contains_key(&name), replace) {
-                    (true, false) => {
-                        let message = format!("there already is a profile named {name:?}");
-                        return Err(FleetError::Conflict(message));
-                    }
-                    (false, true) => return Err(no_profile(&name)),
-                    _ => {}
+            let name = source.name();
+            let stored = fleet.read().profiles.get(name).cloned();
+            let base = match (stored, replace) {
+                (Some(_), false) => {
+                    let message = format!("there already is a profile named {name:?}");
+                    return Err(FleetError::Conflict(message));
                 }
-                let others = state.profiles.values();
-                let others = others.filter(|entry| entry.source.name() != name);
-                let mut sources: Vec<(ProfileSource, Arc<str>)> = others
-                    .map(|entry| (entry.source.as_ref().clone(), Arc::clone(&entry.yaml)))
-                    .collect();
-                sources.push((source, yaml.as_str().into()));
-                let devices = state.devices.values();
-                let records: Vec<_> = devices.map(|entry| entry.record.clone()).collect();
-                (sources, records)
+                (None, true) => return Err(no_profile(name)),
+                (stored, _) => stored.and_then(|entry| entry.base),
             };
-            let (seed, edited) = (fleet.setup.seed, name.clone());
-            let (changed, built) = blocking(move || {
-                let mut state = State {
-                    profiles: compile(sources)?,
-                    ..State::default()
-                };
-                let profiles = state.profiles_for(&records)?;
-                let affected = family(&edited, &state.profiles);
-                state.profiles.retain(|name, _| affected.contains(name));
-                records.retain(|record| affected.contains(&record.profile));
-                Ok((state.profiles, build(seed, records, &profiles)?))
-            })
-            .await?;
-            writer.store.put_profile(&name, &yaml).await?;
-
-            let mut state = fleet.write();
-            state.profiles.extend(changed);
-            for (record, device) in built {
-                if let Some(entry) = state.devices.get(&record.id) {
-                    entry.endpoint.update(device);
-                }
-            }
-            let entry = state.profiles.get(&name).cloned();
-            entry.ok_or_else(|| no_profile(&name))
+            let yaml = yaml.into();
+            fleet.save(&mut writer, Draft { source, yaml, base }).await
         })
         .await
+    }
+
+    /// How the profiles compare with the built-in ones of this release.
+    pub fn built_in_profiles(&self) -> Vec<BuiltInProfile> {
+        let state = self.read();
+        let shipped = self.setup.built_in.iter();
+        let profiles = shipped.map(|(name, yaml)| {
+            let stored = state.profiles.get(name);
+            let stored = stored.map(|entry| (entry.yaml.as_ref(), entry.base.as_deref()));
+            built_in::describe(name, yaml, stored)
+        });
+        profiles.collect()
+    }
+
+    /// Replaces a profile with the built-in one of this release, or brings that
+    /// back if it was deleted.
+    pub async fn restore_profile(
+        self: &Arc<Self>,
+        name: String,
+    ) -> Result<ProfileEntry, FleetError> {
+        let fleet = Arc::clone(self);
+        finish(async move {
+            let mut writer = fleet.writer.lock().await;
+            let yaml = fleet.setup.built_in.get(&name);
+            let yaml = yaml
+                .ok_or_else(|| FleetError::NotFound(format!("built-in profile named {name:?}")))?;
+            let source = ProfileSource::from_yaml(yaml)?;
+            let yaml: Arc<str> = yaml.as_str().into();
+            let base = Some(Arc::clone(&yaml));
+            fleet.save(&mut writer, Draft { source, yaml, base }).await
+        })
+        .await
+    }
+
+    /// Checks, stores and applies a profile.
+    async fn save(&self, writer: &mut Writer, draft: Draft) -> Result<ProfileEntry, FleetError> {
+        let name = draft.source.name().to_owned();
+        let stored = StoredProfile {
+            name: name.clone(),
+            yaml: draft.yaml.to_string(),
+            base: draft.base.as_deref().map(str::to_owned),
+        };
+        let (sources, mut records) = {
+            let state = self.read();
+            let others = state.profiles.values();
+            let others = others.filter(|entry| entry.source.name() != name);
+            let mut sources: Vec<Draft> = others
+                .map(|entry| Draft {
+                    source: entry.source.as_ref().clone(),
+                    yaml: Arc::clone(&entry.yaml),
+                    base: entry.base.clone(),
+                })
+                .collect();
+            sources.push(draft);
+            let devices = state.devices.values();
+            let records: Vec<_> = devices.map(|entry| entry.record.clone()).collect();
+            (sources, records)
+        };
+        let (seed, edited) = (self.setup.seed, name.clone());
+        let (changed, built) = blocking(move || {
+            let mut state = State {
+                profiles: compile(sources)?,
+                ..State::default()
+            };
+            let profiles = state.profiles_for(&records)?;
+            let affected = family(&edited, &state.profiles);
+            state.profiles.retain(|name, _| affected.contains(name));
+            records.retain(|record| affected.contains(&record.profile));
+            Ok((state.profiles, build(seed, records, &profiles)?))
+        })
+        .await?;
+        writer.store.put_profile(&stored).await?;
+
+        let mut state = self.write();
+        state.profiles.extend(changed);
+        for (record, device) in built {
+            if let Some(entry) = state.devices.get(&record.id) {
+                entry.endpoint.update(device);
+            }
+        }
+        let entry = state.profiles.get(&name).cloned();
+        entry.ok_or_else(|| no_profile(&name))
     }
 
     /// Compiles a profile as if it had been saved, and builds one device of it.
@@ -779,7 +866,8 @@ impl Fleet {
         let fleet = Arc::clone(self);
         finish(async move {
             let mut writer = fleet.writer.lock().await;
-            fleet.profile(&name)?;
+            let is_built_in =
+                fleet.profile(&name)?.base.is_some() || fleet.setup.built_in.contains_key(&name);
             {
                 let state = fleet.read();
                 let devices = state.devices.values();
@@ -795,7 +883,7 @@ impl Fleet {
                     return Err(FleetError::Conflict(message));
                 }
             }
-            writer.store.delete_profile(&name).await?;
+            writer.store.delete_profile(&name, is_built_in).await?;
             fleet.write().profiles.remove(&name);
             Ok(())
         })
@@ -854,24 +942,47 @@ fn no_profile(name: &str) -> FleetError {
     FleetError::NotFound(format!("profile named {name:?}"))
 }
 
-fn compile(
-    sources: Vec<(ProfileSource, Arc<str>)>,
-) -> Result<BTreeMap<String, ProfileEntry>, FleetError> {
-    let compiled = compile_all(sources.iter().map(|(source, _)| source.clone()))?;
-    let entry = |(source, yaml): (ProfileSource, Arc<str>)| {
-        let name = source.name().to_owned();
-        let compiled = Arc::clone(compiled.get(&name)?);
-        let source = Arc::new(source);
-        Some((
-            name,
-            ProfileEntry {
-                source,
-                yaml,
-                compiled,
-            },
-        ))
+fn read_profiles(stored: &[StoredProfile]) -> Result<Vec<Draft>, FleetError> {
+    let draft = |profile: &StoredProfile| {
+        Ok(Draft {
+            source: ProfileSource::from_yaml(&profile.yaml)?,
+            yaml: profile.yaml.as_str().into(),
+            base: profile.base.as_deref().map(Into::into),
+        })
     };
-    Ok(sources.into_iter().filter_map(entry).collect())
+    stored.iter().map(draft).collect()
+}
+
+fn compile(drafts: Vec<Draft>) -> Result<BTreeMap<String, ProfileEntry>, FleetError> {
+    let compiled = compile_all(drafts.iter().map(|draft| draft.source.clone()))?;
+    let entry = |draft: Draft| {
+        let name = draft.source.name().to_owned();
+        let compiled = Arc::clone(compiled.get(&name)?);
+        let entry = ProfileEntry {
+            source: Arc::new(draft.source),
+            yaml: draft.yaml,
+            base: draft.base,
+            compiled,
+        };
+        Some((name, entry))
+    };
+    Ok(drafts.into_iter().filter_map(entry).collect())
+}
+
+/// Checks that profiles compile and suit the devices.
+fn try_profiles(
+    seed: u64,
+    profiles: &[StoredProfile],
+    devices: &[DeviceRecord],
+) -> Result<(), FleetError> {
+    let state = State {
+        profiles: compile(read_profiles(profiles)?)?,
+        ..State::default()
+    };
+    // Not in use by any device yet, so `profiles_for` looks at these alone.
+    let used = state.profiles_for(devices)?;
+    build(seed, devices.to_vec(), &used)?;
+    Ok(())
 }
 
 /// A profile and every profile that extends it, directly or not.

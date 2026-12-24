@@ -151,7 +151,10 @@ fn describe(name: &str, operation: &Value) -> String {
 fn annotations(method: &Method, path: &str) -> ToolAnnotations {
     let read_only = *method == Method::GET || path.ends_with("/preview");
     // Everything else sent with POST only adds something.
-    let destructive = !read_only && (*method != Method::POST || path.ends_with("/delete"));
+    let destroys = ["/delete", "/restore"]
+        .iter()
+        .any(|end| path.ends_with(end));
+    let destructive = !read_only && (*method != Method::POST || destroys);
     ToolAnnotations::new()
         .read_only(read_only)
         .destructive(destructive)

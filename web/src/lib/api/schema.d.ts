@@ -21,6 +21,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/built-in-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the profiles that come with this version of MockNet, and how the stored
+         *     ones differ. It also names those that were deleted, which can be restored.
+         */
+        get: operations["list_built_in_profiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/built-in-profiles/{name}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a built-in profile to the version of this release. This drops all
+         *     changes to it, or replaces a profile of the same name, or brings back a
+         *     deleted one. Its devices change with their next command.
+         */
+        post: operations["restore_built_in_profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/commands/top": {
         parameters: {
             query?: never;
@@ -447,7 +488,10 @@ export interface paths {
         /** Replace a profile. Its devices change with their next command. */
         put: operations["replace_profile"];
         post?: never;
-        /** Delete a profile that no device or other profile uses. */
+        /**
+         * Delete a profile that no device or other profile uses. Updates do not add a
+         *     deleted built-in profile again.
+         */
         delete: operations["delete_profile"];
         options?: never;
         head?: never;
@@ -525,6 +569,21 @@ export interface components {
             /** Format: int32 */
             port: number;
         };
+        BuiltInProfile: {
+            name: string;
+            state: components["schemas"]["BuiltInState"];
+            /**
+             * @description The version of this release would break a device or another profile, or
+             *     does not fit the user's changes. MockNet keeps the earlier version and
+             *     tries again at the next start.
+             */
+            update_skipped: boolean;
+        };
+        /**
+         * @description How a built-in profile differs from the version that comes with MockNet.
+         * @enum {string}
+         */
+        BuiltInState: "unchanged" | "edited" | "replaced" | "missing";
         /** @description Which devices were created. */
         BulkCreated: {
             created: number;
@@ -892,6 +951,8 @@ export interface components {
             };
         };
         OneOrMore: string | string[];
+        /** @enum {string} */
+        Origin: "built_in" | "edited" | "own";
         PagingSource: {
             /** Format: int32 */
             default_lines: number;
@@ -1003,6 +1064,7 @@ export interface components {
             /** @description Parent profile. */
             extends?: string | null;
             name: string;
+            origin: components["schemas"]["Origin"];
             os: string;
             vendor: string;
         };
@@ -1095,6 +1157,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Addressing"];
+                };
+            };
+        };
+    };
+    list_built_in_profiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuiltInProfile"][];
+                };
+            };
+        };
+    };
+    restore_built_in_profile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileDetail"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The profile would break a device or a child profile */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

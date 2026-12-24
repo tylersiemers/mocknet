@@ -1,3 +1,4 @@
+mod built_in;
 mod mcp;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -50,14 +51,31 @@ impl Api {
     }
 
     /// Starts from a database, filling it if it is new.
-    async fn open_with(mut store: Store, addressing: Addressing) -> Self {
+    async fn open_with(store: Store, addressing: Addressing) -> Self {
+        Self::start(store, addressing, &[BASE, CHILD]).await
+    }
+
+    /// Starts a release with these built-in profiles.
+    async fn release(store: Store, built_in: &[&str]) -> Self {
+        let address = IpAddr::from(Ipv4Addr::LOCALHOST);
+        let listen = address;
+        Self::start(store, Addressing::Port { listen, address }, built_in).await
+    }
+
+    async fn start(mut store: Store, addressing: Addressing, built_in: &[&str]) -> Self {
+        let profiles = built_in.iter().map(|yaml| {
+            let source = ProfileSource::from_yaml(yaml).unwrap();
+            (source, (*yaml).to_owned())
+        });
+        let profiles: Vec<_> = profiles.collect();
+        let shipped = profiles
+            .iter()
+            .map(|(source, yaml)| (source.name().to_owned(), yaml.clone()));
+        let shipped = shipped.collect();
         let stored = store.load().await.unwrap();
         let new = stored.is_none();
-        let contents = stored.unwrap_or_else(|| {
-            let profiles = [BASE, CHILD]
-                .map(|yaml| (ProfileSource::from_yaml(yaml).unwrap(), yaml.to_owned()));
-            Fleet::plan(profiles.into(), Vec::new(), Vec::new(), Vec::new()).unwrap()
-        });
+        let contents = stored
+            .unwrap_or_else(|| Fleet::plan(profiles, Vec::new(), Vec::new(), Vec::new()).unwrap());
         let activity = Arc::new(Activity::default());
         let options = Options {
             max_concurrent_handshakes: 8,
@@ -66,6 +84,7 @@ impl Api {
         let setup = Setup {
             seed: 1,
             addressing,
+            built_in: shipped,
             server: match addressing {
                 Addressing::Port { .. } => Server::with_ports(1, options, observer),
                 Addressing::Ip { port, .. } => {

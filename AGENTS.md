@@ -34,6 +34,8 @@ Both do the same. The MCP tools are named after the API's operation IDs. Prefer 
 2. For one device, use `add_command`. For a vendor, get the YAML with `export_profile`, add the command, and send all of it back with `replace_profile`.
 3. Check with `preview_device`, then remove the entry with `clear_unmatched_commands`.
 
+**Undo changes to a built-in profile.** `list_profiles` shows them with the origin `edited`. `restore_built_in_profile` drops all of the user's changes to one, so ask first. Updates of MockNet keep these changes.
+
 **Add a vendor.** Start from `export_profile` of a similar one. Try the draft with `preview_profile`, which saves nothing, then `create_profile`. The format is in [docs/profiles.md](docs/profiles.md). A new vendor never needs a Rust change.
 
 **Contribute a vendor or a command.** Profiles that others can use are welcome in MockNet itself, as a pull request to <https://github.com/tylersiemers/mocknet>. When the user asks for that, follow [CONTRIBUTING.md](CONTRIBUTING.md) from step 1. When you have written a profile for the user's own MockNet, you may offer it once. A pull request is public and carries the user's name: show them the profile, and open it only after they agree. Leave out everything that comes from their real network.

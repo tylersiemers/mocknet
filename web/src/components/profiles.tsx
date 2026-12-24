@@ -7,9 +7,17 @@ import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
 import { ApiError, message } from "@/lib/api/client";
 import { plural } from "@/lib/format";
 import { newProfile, parse } from "@/lib/profile-yaml";
-import { createProfile, saveProfile, useChange, useProfiles } from "@/lib/queries";
+import {
+  createProfile,
+  restoreProfile,
+  saveProfile,
+  useBuiltInProfiles,
+  useChange,
+  useProfiles,
+} from "@/lib/queries";
 
 import {
+  Badge,
   Button,
   Card,
   CELL,
@@ -89,6 +97,35 @@ function NewProfile({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** Built-in profiles that are not there, with a way to get them back. */
+function Missing() {
+  const missing = useBuiltInProfiles().data?.filter(({ state }) => state === "missing");
+  const restore = useChange(restoreProfile);
+  if (!missing?.length) return null;
+  return (
+    <Card title="Deleted built-in profiles" note="Updates do not add them again">
+      <Failure error={restore.error} />
+      <ul>
+        {missing.map(({ name }) => (
+          <li
+            key={name}
+            className="flex items-center justify-between border-b border-line px-4 py-2 last:border-0"
+          >
+            {name}
+            <Button
+              aria-label={`Restore ${name}`}
+              disabled={restore.isPending}
+              onClick={() => restore.mutate(name)}
+            >
+              Restore
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export function Profiles() {
   const profiles = useProfiles();
   const [creating, setCreating] = useState(false);
@@ -143,6 +180,7 @@ export function Profiles() {
           <thead>
             <tr className="border-b border-line">
               <th className={`${HEAD} pl-4`}>Name</th>
+              <th className={HEAD}>Origin</th>
               <th className={HEAD}>Vendor</th>
               <th className={HEAD}>Operating system</th>
               <th className={HEAD}>Extends</th>
@@ -163,6 +201,15 @@ export function Profiles() {
                   >
                     {profile.name}
                   </Link>
+                </td>
+                <td className={CELL}>
+                  {profile.origin === "own" && "Yours"}
+                  {profile.origin === "built_in" && "Built-in"}
+                  {profile.origin === "edited" && (
+                    <>
+                      Built-in <Badge tone="accent">Edited</Badge>
+                    </>
+                  )}
                 </td>
                 <td className={CELL}>{profile.vendor}</td>
                 <td className={CELL}>{profile.os}</td>
@@ -185,6 +232,7 @@ export function Profiles() {
           </tbody>
         </table>
       </Card>
+      <Missing />
       {creating && <NewProfile onClose={() => setCreating(false)} />}
       {taken && (
         <Confirm
