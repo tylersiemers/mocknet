@@ -3,6 +3,7 @@
 mod config;
 
 use std::error::Error;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -101,7 +102,12 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
         live,
     };
     let api = mocknet_api::router(state, &config.web);
-    info!(devices, "ready: open http://{}", config.api);
+    // Nobody can open the address that stands for all addresses.
+    let mut shown = config.api;
+    if shown.ip().is_unspecified() {
+        shown.set_ip(Ipv4Addr::LOCALHOST.into());
+    }
+    info!(devices, "ready: open http://{shown}");
     tokio::select! {
         result = axum::serve(api_listener, api) => result?,
         result = asked_to_stop() => {

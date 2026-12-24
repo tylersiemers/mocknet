@@ -48,6 +48,7 @@ curl -o devices.csv "$API/devices/export?format=csv&enabled=true"
 curl -X DELETE "$API/devices?tag=load-test"
 ```
 
+- In [IP mode](ip-mode.md), devices have an `address` to choose instead of a `port`, and `POST /devices/bulk` takes `first_address`. `GET /addressing` tells which mode is active.
 - `{n}` in a hostname is the device ID. IDs are never used twice, because serial numbers and host keys derive from them.
 - Without `credentials`, a device accepts any login.
 - The exports also contain the generated values, such as serial numbers, to compare with what the system under test found.
@@ -90,6 +91,18 @@ A database that was filled before this setting existed does not have it. Add it 
 ```sh
 curl -X POST $API/profiles -H 'content-type: application/yaml' --data-binary @my-vendor.yaml
 ```
+
+## Faults
+
+| Request | Purpose |
+|---|---|
+| `GET`, `POST /faults/policies` | List or create fault policies |
+| `GET`, `PUT`, `DELETE /faults/policies/{name}` | Read, replace or delete one |
+| `PATCH /faults/policies/{name}/devices` | Apply one to more devices or fewer, as `{"add": [1, 2], "remove": [3]}` |
+| `GET /faults/injected` | Count what was injected since the start |
+| `POST /faults/restart` | Repeat the random faults from the beginning |
+
+[faults.md](faults.md) explains the settings and how policies combine. `GET /devices/{id}` shows what applies to a device in `faults`.
 
 ## Live data
 

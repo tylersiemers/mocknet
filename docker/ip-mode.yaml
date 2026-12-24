@@ -1,0 +1,14 @@
+# The configuration for compose.ip-mode.yaml: one IP address per device.
+seed: 1
+# Must be the network of the route in compose.ip-mode.yaml.
+ip_mode: { network: 10.50.0.0/16, port: 22 }
+api: 0.0.0.0:8080
+database: /data/mocknet.db
+web: /usr/share/mocknet/web
+# Everything below only fills a new database.
+profiles: /usr/share/mocknet/profiles
+bulk:
+  - count: 10
+    hostname: "dev-{n:05}"
+    profiles: { cisco-ios: 3, nokia-sros: 1, mynewos: 1 }
+    credentials: { username: admin, password: mocknet }

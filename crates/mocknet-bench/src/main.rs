@@ -8,7 +8,7 @@ mod stats;
 
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ use client::{Client, ClientError, Login};
 use server::Running;
 use stats::Times;
 
-/// Measures a MockNet server in port mode under load.
+/// Measures a MockNet server under load.
 #[derive(Debug, Clone, Parser)]
 struct Args {
     /// Start this server and measure its startup; otherwise one must be running.
@@ -45,7 +45,11 @@ struct Args {
     host: IpAddr,
     #[arg(long, default_value_t = 20000)]
     first_port: u16,
-    /// Devices to connect to, on consecutive ports.
+    /// The first device's address in IP mode, where `--first-port` is the port of
+    /// every device.
+    #[arg(long, conflicts_with = "host")]
+    first_address: Option<Ipv4Addr>,
+    /// Devices to connect to, on consecutive ports or addresses.
     #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u16).range(1..))]
     devices: u16,
     /// Sessions to open, spread evenly over the devices.
@@ -84,7 +88,13 @@ impl Args {
     fn address(&self, session: usize) -> SocketAddr {
         // The remainder is less than `devices`, so it fits.
         let device = (session % usize::from(self.devices)) as u16;
-        SocketAddr::new(self.host, self.first_port + device)
+        match self.first_address {
+            Some(first) => {
+                let address = Ipv4Addr::from_bits(first.to_bits() + u32::from(device));
+                SocketAddr::new(address.into(), self.first_port)
+            }
+            None => SocketAddr::new(self.host, self.first_port + device),
+        }
     }
 
     fn login(&self) -> Login {
@@ -130,7 +140,8 @@ async fn main() -> ExitCode {
 
 /// Returns whether every login and command succeeded.
 async fn run(args: Args) -> Result<bool, Box<dyn Error>> {
-    if u32::from(args.first_port) + u32::from(args.devices) > 65_536 {
+    if args.first_address.is_none() && u32::from(args.first_port) + u32::from(args.devices) > 65_536
+    {
         return Err("the devices run past port 65535".into());
     }
     let limit = rlimit::increase_nofile_limit(u64::MAX)?;
@@ -163,7 +174,8 @@ async fn run(args: Args) -> Result<bool, Box<dyn Error>> {
     if let Some(api) = args.create {
         let start = Instant::now();
         let (username, password) = (&args.username, &args.password);
-        api::create_devices(api, args.devices, args.first_port, username, password).await?;
+        let first_port = args.first_address.is_none().then_some(args.first_port);
+        api::create_devices(api, args.devices, first_port, username, password).await?;
         let created = start.elapsed();
         let last = args.address(usize::from(args.devices) - 1);
         Client::connect(Arc::clone(&config), last, &args.login()).await?;
