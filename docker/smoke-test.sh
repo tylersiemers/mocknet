@@ -23,7 +23,8 @@ command=$(sed -n '/^docker run/,/ghcr/p' README.md | sed 's/ -it / --detach --pu
 eval "$command"
 check 20000 127.0.0.1 || { docker logs mocknet; exit 1; }
 docker stop mocknet
-docker volume rm mocknet-data
+# `--rm` removes the container a moment later, and until then the volume is in use.
+timeout 30 sh -c 'until docker volume rm mocknet-data; do sleep 1; done'
 
 echo "== compose.yaml"
 docker compose up --detach --no-build --pull never
