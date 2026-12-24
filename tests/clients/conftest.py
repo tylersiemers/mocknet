@@ -34,6 +34,7 @@ class Running:
     edge: Target  # extends mynewos, with custom commands
     config: Path
     log: Path
+    api: int  # port
 
     def targets(self):
         return (self.strict, self.open, self.nokia, self.mynewos, self.edge)
@@ -111,11 +112,13 @@ def terminal():
 def server(tmp_path_factory):
     folder = tmp_path_factory.mktemp("mocknet")
     strict, any_credentials, nokia, mynewos, edge = ports = free_ports(5)
+    [api] = free_ports(1)
     config = folder / "mocknet.yaml"
     config.write_text(
         f"""
 seed: 1
 profiles: {ROOT / "profiles"}
+api: 127.0.0.1:{api}
 devices:
   - id: 1
     hostname: sw-strict
@@ -160,6 +163,7 @@ devices:
             edge=Target(edge, "edge-1"),
             config=config,
             log=log,
+            api=api,
         )
     finally:
         process.terminate()

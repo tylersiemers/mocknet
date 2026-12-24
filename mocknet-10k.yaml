@@ -1,6 +1,7 @@
 # 10,000 devices, for scale tests. See docs/scale.md.
 seed: 1
 listen: 127.0.0.1
+api: 127.0.0.1:8080
 profiles: profiles
 bulk:
   - count: 10000

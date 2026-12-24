@@ -1,6 +1,11 @@
 # Every generated value and host key is derived from the seed.
 seed: 1
+# Where the devices and the API listen. Neither is reachable from other computers
+# unless you change this. The API has no login.
 listen: 127.0.0.1
+api: 127.0.0.1:8080
+# Everything below only fills a new database, which is mocknet.db next to this
+# file. After that, change profiles and devices through the API.
 profiles: profiles
 devices:
   - id: 1

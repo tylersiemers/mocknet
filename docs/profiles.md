@@ -1,6 +1,6 @@
 # Writing profiles
 
-A profile is one YAML file in `profiles/`. Adding a vendor never needs a Rust change. MockNet checks every profile at startup and refuses to start if one is wrong. [cisco-ios.yaml](../profiles/cisco-ios.yaml), [nokia-sros.yaml](../profiles/nokia-sros.yaml), [mynewos.yaml](../profiles/mynewos.yaml) and [mynewos-edge.yaml](../profiles/mynewos-edge.yaml) use everything described here.
+A profile is one YAML document. Adding a vendor never needs a Rust change. The files in `profiles/` fill a new database; after that, profiles are [added and changed through the API](api.md#profiles). MockNet checks a profile when it is saved and refuses it if something is wrong. [cisco-ios.yaml](../profiles/cisco-ios.yaml), [nokia-sros.yaml](../profiles/nokia-sros.yaml), [mynewos.yaml](../profiles/mynewos.yaml) and [mynewos-edge.yaml](../profiles/mynewos-edge.yaml) use everything described here.
 
 ## Settings
 
@@ -42,7 +42,7 @@ A line is looked up in the device's own commands, then its profile, then each pa
 
 ## Templates
 
-Output is a [MiniJinja](https://docs.rs/minijinja) template. A line that holds only a `{% %}` tag leaves no blank line. An unknown variable is an error at startup, even in a branch that is never taken.
+Output is a [MiniJinja](https://docs.rs/minijinja) template. A line that holds only a `{% %}` tag leaves no blank line. An unknown variable is an error when the profile is saved, even in a branch that is never taken.
 
 These variables always exist: `hostname`, `device_id`, and, after login, `username`. All variables are text, so calculate with `{{ device_id | int + 1 }}`.
 

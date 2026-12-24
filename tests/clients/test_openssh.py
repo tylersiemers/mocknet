@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from conftest import PASSWORD, USERNAME, start, wait_until_ready
+from conftest import PASSWORD, USERNAME, free_ports, start, wait_until_ready
 
 
 @pytest.fixture
@@ -135,6 +135,8 @@ def test_host_keys_are_ed25519_stable_and_distinct(server, tmp_path):
             shifted[target.port] = free.getsockname()[1]
     for old, new in shifted.items():
         config = config.replace(f"port: {old}", f"port: {new}")
+    [api] = free_ports(1)
+    config = config.replace(f"api: 127.0.0.1:{server.api}", f"api: 127.0.0.1:{api}")
     path = tmp_path / "again.yaml"
     path.write_text(config)
     process = start(path, tmp_path / "again.log")

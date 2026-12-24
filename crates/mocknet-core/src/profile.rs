@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use minijinja::Value;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::commands::{CommandError, CommandSet, CommandSource};
 use crate::filter::Filter;
@@ -68,49 +69,60 @@ pub enum InvalidProfile {
 
 /// A profile as written in YAML. Everything except the name can come from the
 /// parent profile instead.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileSource {
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     extends: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     vendor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ssh_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     login_banner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     initial_mode: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     modes: BTreeMap<String, ModeSource>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     transitions: Vec<TransitionSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     logout_commands: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     paging: Option<PagingSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pipes: Option<BTreeMap<String, Filter>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     unknown_command: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     variables: BTreeMap<String, VariableSource>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     commands: Vec<CommandSource>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct ModeSource {
     prompt: String,
     /// Replaces the profile's `unknown_command` in this mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
     unknown_command: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct TransitionSource {
     from: OneOrMore,
     command: PatternSource,
     to: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     output: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(untagged)]
 enum OneOrMore {
     One(String),
@@ -126,25 +138,26 @@ impl OneOrMore {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct PagingSource {
     prompt: String,
     default_lines: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disable_commands: Vec<String>,
     /// A command that takes the page length as its last word; 0 disables paging.
+    #[serde(skip_serializing_if = "Option::is_none")]
     length_command: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(untagged)]
 enum VariableSource {
     Value(String),
     Generated(GeneratedSource),
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct GeneratedSource {
     generate: String,
@@ -155,8 +168,23 @@ impl ProfileSource {
         serde_saphyr::from_str(yaml).map_err(|e| ProfileError::Yaml(e.to_string()))
     }
 
+    /// Writes the profile the way [`Self::from_yaml`] reads it.
+    pub fn to_yaml(&self) -> Result<String, ProfileError> {
+        serde_saphyr::to_string(self).map_err(|e| ProfileError::Yaml(e.to_string()))
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Name of the parent profile.
+    pub fn extends(&self) -> Option<&str> {
+        self.extends.as_deref()
+    }
+
+    /// This profile's own commands, without the inherited ones.
+    pub fn commands(&self) -> &[CommandSource] {
+        &self.commands
     }
 
     /// Fills in what this profile leaves out. Commands are not copied, because
@@ -477,6 +505,15 @@ impl Profile {
         self.source.pipes.as_ref()
     }
 
+    /// Names of the variables that differ on every device.
+    pub fn generated_variables(&self) -> impl Iterator<Item = &str> {
+        self.generated.keys().map(String::as_str)
+    }
+
+    pub(crate) fn fixed(&self) -> &BTreeMap<String, String> {
+        &self.fixed
+    }
+
     pub(crate) fn fixed_values(&self) -> &Value {
         &self.fixed_values
     }
@@ -746,6 +783,46 @@ commands:
         assert!(error("pipes: { 'a b': include }").contains("one word"));
         assert!(error("paging: { prompt: \"a\\nb\", default_lines: 24 }").contains("one line"));
         assert!(error("paging: { prompt: more, default_lines: 0 }").contains("at least"));
+    }
+
+    #[test]
+    fn a_profile_survives_being_written_and_read() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../profiles");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let yaml = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            let source = ProfileSource::from_yaml(&yaml).unwrap();
+            let copy = ProfileSource::from_yaml(&source.to_yaml().unwrap()).unwrap();
+            assert_eq!(format!("{source:?}"), format!("{copy:?}"));
+        }
+        let awkward = [
+            "96",
+            "1.10",
+            "true",
+            "null",
+            "~",
+            "",
+            " a ",
+            "a\n",
+            "a\n\n",
+            "  a\n b\n",
+            "\n a",
+            "a: b # c",
+            "{{ x }}",
+            "\u{1b}[0m",
+            "- x",
+            "a\r\nb",
+            "tab\tx",
+            "a \nb \n",
+            "'\"",
+        ];
+        for text in awkward {
+            let mut source = ProfileSource::from_yaml(MINIMAL).unwrap();
+            source.unknown_command = Some(text.into());
+            source.variables = [("v".to_owned(), VariableSource::Value(text.into()))].into();
+            let yaml = source.to_yaml().unwrap();
+            let copy = ProfileSource::from_yaml(&yaml).unwrap();
+            assert_eq!(format!("{source:?}"), format!("{copy:?}"), "{yaml}");
+        }
     }
 
     #[test]

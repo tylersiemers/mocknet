@@ -1,22 +1,23 @@
 //! The commands of one resolution level: a profile's own, or a device's.
 
 use minijinja::Value;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::matcher::{Accept, Lookup, MatchError, Matcher, PatternSource, capture_names};
 use crate::template::{Sample, TemplateError, Templates};
 
-/// One command as written in YAML.
-#[derive(Debug, Clone, Deserialize)]
+/// One command: what the client sends, and the mock output to return.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CommandSource {
     pub r#match: PatternSource,
     pub output: String,
     /// Send the output as it is, without treating it as a template.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raw: bool,
     /// Modes the command works in. Without this, it works in every mode.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<Vec<String>>,
 }
 

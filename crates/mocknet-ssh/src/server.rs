@@ -1,10 +1,10 @@
 //! Listeners and connection setup.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use mocknet_core::Device;
@@ -12,12 +12,14 @@ use russh::SshId;
 use russh::server::Config;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, oneshot};
-use tokio::task::JoinSet;
+use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
+use crate::endpoint::Endpoint;
 use crate::handler::{Connection, login_methods};
 use crate::host_key;
-use crate::locator::DeviceLocator;
+use crate::locator::{DeviceLocator, PortMap};
+use crate::observer::Observer;
 
 const DEFAULT_SSH_VERSION: &str = "MockNet";
 const REJECTION_DELAY: Duration = Duration::from_secs(1);
@@ -46,58 +48,70 @@ pub struct Options {
     pub max_concurrent_handshakes: usize,
 }
 
-/// Bound listeners, ready to serve.
+/// Serves devices, which can come and go while it runs.
 pub struct Server {
-    listeners: Vec<TcpListener>,
+    ports: Arc<PortMap>,
+    listen: IpAddr,
+    /// The task that accepts connections on each port.
+    listeners: Mutex<HashMap<u16, JoinHandle<()>>>,
     shared: Arc<Shared>,
 }
 
 struct Shared {
-    locator: Box<dyn DeviceLocator>,
-    /// SSH settings by device ID, including each device's host key.
-    configs: HashMap<u32, Arc<Config>>,
+    seed: u64,
+    locator: Arc<dyn DeviceLocator>,
+    observer: Arc<dyn Observer>,
     handshakes: Semaphore,
     accept_errors: LogThrottle,
 }
 
 impl Server {
-    /// Opens every listener, so that a port conflict is reported at startup.
-    pub async fn bind<'a>(
-        seed: u64,
-        addresses: impl IntoIterator<Item = SocketAddr>,
-        devices: impl IntoIterator<Item = &'a Device>,
-        locator: impl DeviceLocator,
-        options: Options,
-    ) -> Result<Self, ServerError> {
-        let mut listeners = Vec::new();
-        for address in addresses {
-            let listener = TcpListener::bind(address)
-                .await
-                .map_err(|source| ServerError::Listen { address, source })?;
-            listeners.push(listener);
-        }
-        let configs = devices
-            .into_iter()
-            .map(|device| (device.id(), Arc::new(config(seed, device))))
-            .collect();
-        Ok(Self {
-            listeners,
+    pub fn new(seed: u64, listen: IpAddr, options: Options, observer: Arc<dyn Observer>) -> Self {
+        let ports = Arc::new(PortMap::default());
+        Self {
+            ports: Arc::clone(&ports),
+            listen,
+            listeners: Mutex::default(),
             shared: Arc::new(Shared {
-                locator: Box::new(locator),
-                configs,
+                seed,
+                locator: ports,
+                observer,
                 handshakes: Semaphore::new(options.max_concurrent_handshakes),
                 accept_errors: LogThrottle::new(),
             }),
-        })
+        }
     }
 
-    /// Serves until the returned future is dropped.
-    pub async fn run(self) {
-        let mut tasks = JoinSet::new();
-        for listener in self.listeners {
-            tasks.spawn(accept(listener, Arc::clone(&self.shared)));
+    /// Opens a port without serving it yet, to learn whether it is free.
+    pub async fn bind(&self, port: u16) -> Result<TcpListener, ServerError> {
+        let address = SocketAddr::new(self.listen, port);
+        TcpListener::bind(address)
+            .await
+            .map_err(|source| ServerError::Listen { address, source })
+    }
+
+    /// Serves a device on a port from [`Self::bind`].
+    pub fn serve(&self, port: u16, listener: TcpListener, endpoint: Arc<Endpoint>) {
+        self.ports.insert(port, endpoint);
+        let task = tokio::spawn(accept(listener, Arc::clone(&self.shared)));
+        self.listeners().insert(port, task);
+    }
+
+    /// Closes a port. Connections made through it stay open.
+    pub async fn stop(&self, port: u16) {
+        let task = self.listeners().remove(&port);
+        if let Some(task) = task {
+            task.abort();
+            // The port is only free once the task is gone.
+            let _ = task.await;
         }
-        while tasks.join_next().await.is_some() {}
+        self.ports.remove(port);
+    }
+
+    fn listeners(&self) -> MutexGuard<'_, HashMap<u16, JoinHandle<()>>> {
+        self.listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -107,7 +121,7 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             Ok((stream, peer)) => {
                 let shared = Arc::clone(&shared);
                 tokio::spawn(async move {
-                    if let Err(e) = serve(stream, &shared).await {
+                    if let Err(e) = serve(stream, peer, &shared).await {
                         debug!(%peer, error = %e, "connection ended");
                     }
                 });
@@ -124,23 +138,56 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-async fn serve(stream: TcpStream, shared: &Shared) -> Result<(), russh::Error> {
-    let Some(device) = shared.locator.locate(stream.local_addr()?) else {
+/// Counts a connection for as long as it exists.
+struct Counted<'a>(&'a dyn Observer);
+
+impl<'a> Counted<'a> {
+    fn new(observer: &'a dyn Observer) -> Self {
+        observer.connected();
+        Self(observer)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.disconnected();
+    }
+}
+
+async fn serve(stream: TcpStream, peer: SocketAddr, shared: &Shared) -> Result<(), russh::Error> {
+    let Some(endpoint) = shared.locator.locate(stream.local_addr()?) else {
         return Ok(());
     };
-    let Some(config) = shared.configs.get(&device.id()) else {
-        return Ok(());
-    };
+    let _counted = Counted::new(shared.observer.as_ref());
+    tokio::select! {
+        result = converse(stream, peer, &endpoint, shared) => result,
+        () = endpoint.closed() => Ok(()),
+    }
+}
+
+/// Dropping the returned future ends the connection.
+async fn converse(
+    stream: TcpStream,
+    peer: SocketAddr,
+    endpoint: &Arc<Endpoint>,
+    shared: &Shared,
+) -> Result<(), russh::Error> {
+    let config = config(shared.seed, &endpoint.device());
     // `Config::nodelay` only applies to sockets that `russh` accepts itself.
     // Without this every login waits for a delayed acknowledgement or two.
     stream.set_nodelay(true)?;
 
     let (key_exchanged, exchanged) = oneshot::channel();
-    let handler = Connection::new(device, key_exchanged);
+    let handler = Connection::new(
+        Arc::clone(endpoint),
+        Arc::clone(&shared.observer),
+        peer,
+        key_exchanged,
+    );
 
     // This part only swaps version strings and costs next to nothing, so it is
     // not limited. A client that connects and says nothing takes no slot.
-    let start = russh::server::start_stream(Arc::clone(config), stream, handler);
+    let start = russh::server::start_stream(Arc::new(config), stream, handler);
     let (_handle, session) = tokio::time::timeout(IDENTIFICATION_TIMEOUT, start)
         .await
         .map_err(|_| russh::Error::ConnectionTimeout)??;
@@ -183,6 +230,8 @@ impl LogThrottle {
     }
 }
 
+/// Made for each connection, since a profile edit can change it. Deriving the
+/// host key takes far less time than the key exchange that follows.
 fn config(seed: u64, device: &Device) -> Config {
     let version = device.profile().ssh_version();
     let version = version.unwrap_or(DEFAULT_SSH_VERSION);

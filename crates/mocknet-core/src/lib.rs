@@ -14,10 +14,12 @@ mod session;
 mod template;
 
 pub use commands::CommandSource;
-pub use device::{Credentials, Device, DeviceError, DeviceSpec};
+pub use device::{Credentials, Device, DeviceError, DeviceSpec, LiveDevice};
+pub use filter::Filter;
 pub use generate::{Pattern, PatternError};
 pub use hostname::{HostnameError, HostnamePattern};
-pub use matcher::PatternSource;
+pub use matcher::{PatternSource, normalize};
 pub use pager::{Key, Pager};
 pub use profile::{Profile, ProfileError, ProfileSource, check_fleet, compile_all};
 pub use session::{Origin, Reply, Session, Step};
+pub use template::TemplateError;

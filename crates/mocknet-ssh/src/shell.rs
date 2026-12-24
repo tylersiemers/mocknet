@@ -1,13 +1,17 @@
 //! Drives one SSH channel: an interactive shell or a single `exec` command.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Instant;
 
-use mocknet_core::{Key, Pager, Session, Step};
+use mocknet_core::{Key, Origin, Pager, Session, Step};
 use russh::server::Msg;
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 use tracing::{debug, error};
 
+use crate::endpoint::Endpoint;
 use crate::line_editor::{Event, LineEditor};
+use crate::observer::{Command, Observer};
 
 /// Input a client may send ahead of the output it has read. A client that goes
 /// past this is not reading, so its channel is closed.
@@ -22,12 +26,19 @@ enum Stop {
     TypeAheadFull,
 }
 
-pub async fn serve(channel: Channel<Msg>, session: Session) {
+pub async fn serve(
+    channel: Channel<Msg>,
+    session: Session,
+    endpoint: Arc<Endpoint>,
+    observer: Arc<dyn Observer>,
+) {
     let (reader, writer) = channel.split();
     let mut shell = Shell {
         reader,
         writer,
         session,
+        endpoint,
+        observer,
         input: VecDeque::new(),
         eof: false,
     };
@@ -43,8 +54,20 @@ struct Shell {
     reader: ChannelReadHalf,
     writer: ChannelWriteHalf<Msg>,
     session: Session,
+    endpoint: Arc<Endpoint>,
+    observer: Arc<dyn Observer>,
     input: VecDeque<u8>,
     eof: bool,
+}
+
+/// A command that was run and what to show for it.
+struct Executed {
+    line: String,
+    /// `None` if its output could not be rendered.
+    origin: Option<Origin>,
+    unmatched: bool,
+    step: Step,
+    started: Instant,
 }
 
 impl Shell {
@@ -63,9 +86,11 @@ impl Shell {
                 ChannelMsg::Exec { command, .. } => {
                     let command = String::from_utf8_lossy(&command).into_owned();
                     // Nobody is there to press a key, so without paging.
-                    if let Step::Output { text, .. } = self.execute(&command) {
-                        self.write(with_crlf(&text).into_bytes()).await?;
+                    let executed = self.execute(command);
+                    if let Step::Output { text, .. } = &executed.step {
+                        self.write(with_crlf(text).into_bytes()).await?;
                     }
+                    self.report(&executed);
                     break;
                 }
                 ChannelMsg::Eof | ChannelMsg::Close => return Err(Stop::Closed),
@@ -121,23 +146,31 @@ impl Shell {
                 }
             };
             if let Some(line) = line {
-                match self.execute(&line) {
+                let mut executed = self.execute(line);
+                match &mut executed.step {
                     Step::Output { text, page: None } => {
-                        output.extend(with_crlf(&text).into_bytes());
+                        output.extend(with_crlf(text).into_bytes());
+                        output.extend(self.prompt());
+                        self.write(std::mem::take(&mut output)).await?;
+                        self.report(&executed);
                     }
                     Step::Output {
                         text,
                         page: Some(lines),
                     } => {
+                        let pager = Pager::new(std::mem::take(text), *lines);
+                        // Reading the pages can take any amount of time.
+                        self.report(&executed);
                         self.write(std::mem::take(&mut output)).await?;
-                        self.page(Pager::new(text, lines), &mut editor).await?;
+                        self.page(pager, &mut editor).await?;
+                        output.extend(self.prompt());
                     }
                     Step::Exit => {
+                        self.report(&executed);
                         self.write(output).await?;
                         return Ok(());
                     }
                 }
-                output.extend(self.prompt());
             }
             self.write(std::mem::take(&mut output)).await?;
         }
@@ -145,7 +178,7 @@ impl Shell {
 
     /// Shows output one page at a time, waiting for a key in between.
     async fn page(&mut self, mut pager: Pager, editor: &mut LineEditor) -> Result<(), Stop> {
-        let prompt = self.session.paging_prompt().to_owned();
+        let prompt = self.session.paging_prompt();
         let width = prompt.chars().count();
         let erase = format!(
             "{back}{blank}{back}",
@@ -178,20 +211,41 @@ impl Shell {
         }
     }
 
-    fn execute(&mut self, line: &str) -> Step {
-        self.session.run(line).map_or_else(
-            |e| {
+    fn execute(&mut self, line: String) -> Executed {
+        let started = Instant::now();
+        let (origin, step) = match self.session.run(&line) {
+            Ok(reply) => (Some(reply.origin), reply.step),
+            Err(e) => {
                 error!(error = %e, "could not render output");
-                Step::Output {
-                    text: RENDER_FAILED.to_owned(),
-                    page: None,
-                }
-            },
-            |reply| reply.step,
-        )
+                let text = RENDER_FAILED.to_owned();
+                (None, Step::Output { text, page: None })
+            }
+        };
+        let shows_text = matches!(&step, Step::Output { text, .. } if !text.is_empty());
+        Executed {
+            line,
+            unmatched: origin == Some(Origin::Unknown) && shows_text,
+            origin,
+            step,
+            started,
+        }
     }
 
-    fn prompt(&self) -> Vec<u8> {
+    fn report(&self, executed: &Executed) {
+        // An empty line is not a command.
+        let origin = executed.origin.as_ref().filter(|o| **o != Origin::Empty);
+        if let Some(origin) = origin {
+            self.observer.command(&Command {
+                device: &self.endpoint.device(),
+                line: &executed.line,
+                origin,
+                unmatched: executed.unmatched,
+                elapsed: executed.started.elapsed(),
+            });
+        }
+    }
+
+    fn prompt(&mut self) -> Vec<u8> {
         match self.session.prompt() {
             Ok(prompt) => with_crlf(&prompt).into_bytes(),
             Err(e) => {
