@@ -11,12 +11,14 @@ import {
   type Order,
   updateDevices,
   useChange,
+  useIpMode,
   useProfiles,
   useTags,
 } from "@/lib/queries";
 
 import { CreateDevices } from "./create-devices";
 import { DeviceTable } from "./device-table";
+import { ApplyPolicyDialog } from "./fault-dialogs";
 import { useSettled } from "./terminal";
 import {
   Button,
@@ -127,7 +129,7 @@ function ExportMenu({ filter }: { filter: DeviceFilter }) {
   );
 }
 
-type Open = "create" | "create-many" | "delete" | "add-tags" | "remove-tags";
+type Open = "faults" | "create" | "create-many" | "delete" | "add-tags" | "remove-tags";
 
 export function Devices() {
   // Links from other pages set the filters; from then on, this page does.
@@ -145,6 +147,8 @@ export function Devices() {
   const tags = useTags().data ?? [];
   const update = useChange(updateDevices);
   const remove = useChange(deleteDevices);
+
+  const ipMode = useIpMode();
 
   const settledSearch = useSettled(search.trim(), 200);
   const filter: DeviceFilter = {
@@ -200,7 +204,7 @@ export function Devices() {
         <Input
           type="search"
           aria-label="Search"
-          placeholder="Search hostname, tag or port"
+          placeholder={`Search hostname, tag or ${ipMode ? "address" : "port"}`}
           value={search}
           onChange={(event) => change(setSearch)(event.target.value)}
           className="max-w-72"
@@ -267,6 +271,9 @@ export function Devices() {
             <Button small onClick={() => setOpen("remove-tags")}>
               Remove tags
             </Button>
+            <Button small onClick={() => setOpen("faults")}>
+              Faults
+            </Button>
             <Button small look="danger" onClick={() => setOpen("delete")}>
               Delete
             </Button>
@@ -312,6 +319,9 @@ export function Devices() {
           }
           onClose={close}
         />
+      )}
+      {open === "faults" && (
+        <ApplyPolicyDialog ids={ids} onDone={setDone} onClose={close} />
       )}
       {open === "delete" && (
         <Confirm

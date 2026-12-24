@@ -1,7 +1,8 @@
 //! Finding the device a client connected to.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::hash::Hash;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::endpoint::Endpoint;
@@ -10,27 +11,51 @@ use crate::endpoint::Endpoint;
 /// does not know which addressing mode is active.
 pub trait DeviceLocator: Send + Sync + 'static {
     fn locate(&self, local: SocketAddr) -> Option<Arc<Endpoint>>;
+    fn insert(&self, address: SocketAddr, endpoint: Arc<Endpoint>);
+    fn remove(&self, address: SocketAddr);
+}
+
+/// The part of an address that tells devices apart.
+pub trait Key: Eq + Hash + Send + Sync + 'static {
+    fn of(address: SocketAddr) -> Self;
 }
 
 /// Port mode: every device has its own port on one IP address.
-#[derive(Debug, Default)]
-pub struct PortMap(RwLock<HashMap<u16, Arc<Endpoint>>>);
-
-impl PortMap {
-    pub fn insert(&self, port: u16, endpoint: Arc<Endpoint>) {
-        let mut ports = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        ports.insert(port, endpoint);
-    }
-
-    pub fn remove(&self, port: u16) {
-        let mut ports = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        ports.remove(&port);
+impl Key for u16 {
+    fn of(address: SocketAddr) -> Self {
+        address.port()
     }
 }
 
-impl DeviceLocator for PortMap {
+/// IP mode: every device has its own IP address, all on one port.
+impl Key for IpAddr {
+    fn of(address: SocketAddr) -> Self {
+        address.ip()
+    }
+}
+
+#[derive(Debug)]
+pub struct DeviceMap<K>(RwLock<HashMap<K, Arc<Endpoint>>>);
+
+impl<K> Default for DeviceMap<K> {
+    fn default() -> Self {
+        Self(RwLock::default())
+    }
+}
+
+impl<K: Key> DeviceLocator for DeviceMap<K> {
     fn locate(&self, local: SocketAddr) -> Option<Arc<Endpoint>> {
-        let ports = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        ports.get(&local.port()).cloned()
+        let devices = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        devices.get(&K::of(local)).cloned()
+    }
+
+    fn insert(&self, address: SocketAddr, endpoint: Arc<Endpoint>) {
+        let mut devices = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        devices.insert(K::of(address), endpoint);
+    }
+
+    fn remove(&self, address: SocketAddr) {
+        let mut devices = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        devices.remove(&K::of(address));
     }
 }

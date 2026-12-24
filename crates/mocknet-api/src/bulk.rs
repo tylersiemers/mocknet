@@ -1,6 +1,7 @@
 //! Expanding a bulk request into single devices.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 
 use mocknet_core::{HostnameError, HostnamePattern};
 
@@ -12,7 +13,9 @@ pub enum BulkError {
     NoDevices(String),
     #[error("bulk devices {0:?}: name at least one profile, each with a share of at least 1")]
     NoProfile(String),
-    #[error("bulk devices {0:?} run past the last port, 65535, or the last device ID")]
+    #[error(
+        "bulk devices {0:?} run past the last port, 65535, the last address or the last device ID"
+    )]
     Range(String),
     #[error(transparent)]
     Hostname(#[from] HostnameError),
@@ -22,6 +25,7 @@ pub fn expand(
     bulk: BulkDevices,
     first_id: u32,
     first_port: u16,
+    first_address: Option<Ipv4Addr>,
 ) -> Result<Vec<NewDevice>, BulkError> {
     if bulk.count == 0 {
         return Err(BulkError::NoDevices(bulk.hostname));
@@ -48,6 +52,10 @@ pub fn expand(
     let mut devices = Vec::new();
     for (i, port) in (0..bulk.count).zip(first_port..=u16::MAX) {
         let id = first_id.checked_add(i).ok_or_else(range)?;
+        let address = match first_address.map(Ipv4Addr::to_bits) {
+            Some(first) => Some(Ipv4Addr::from_bits(first.checked_add(i).ok_or_else(range)?)),
+            None => None,
+        };
         let mut position = u64::from(i) % round;
         let profile = shares.iter().find(|(_, share)| {
             let found = position < *share;
@@ -61,6 +69,7 @@ pub fn expand(
             id: Some(id),
             hostname: hostname.hostname(id, (u64::from(i) / round) as usize),
             port: Some(port),
+            address,
             profile: (*profile).clone(),
             credentials: bulk.credentials.clone(),
             enabled: true,
@@ -86,7 +95,10 @@ mod tests {
     fn bulk(yaml: &str) -> Result<Vec<NewDevice>, BulkError> {
         let bulk: BulkDevices = serde_saphyr::from_str(&format!("{{ {yaml} }}")).unwrap();
         let (id, port) = (bulk.first_id.unwrap_or(1), bulk.first_port.unwrap_or(20000));
-        expand(bulk, id, port)
+        {
+            let address = bulk.first_address;
+            expand(bulk, id, port, address)
+        }
     }
 
     #[test]

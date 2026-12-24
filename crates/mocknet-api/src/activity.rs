@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mocknet_core::normalize;
-use mocknet_ssh::{Command, Login, Observer};
+use mocknet_ssh::{Command, Fault, FaultKind, Login, Observer};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -38,6 +38,7 @@ pub struct Activity {
     unmatched: AtomicU64,
     response_times: [AtomicU64; BUCKETS.len() + 1],
     response_microseconds: AtomicU64,
+    faults: Mutex<FaultCounts>,
     top: Mutex<CommandTable>,
     missing: Mutex<CommandTable>,
     sessions: Mutex<SessionEvents>,
@@ -56,6 +57,7 @@ impl Default for Activity {
             unmatched: AtomicU64::default(),
             response_times: Default::default(),
             response_microseconds: AtomicU64::default(),
+            faults: Mutex::default(),
             top: Mutex::default(),
             missing: Mutex::default(),
             sessions: Mutex::default(),
@@ -77,6 +79,20 @@ pub struct Totals {
     pub unmatched: u64,
     pub response_times: [u64; BUCKETS.len() + 1],
     pub response_seconds: f64,
+}
+
+/// Faults that were injected since the server started. Delays and slow output
+/// are not counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct FaultCounts {
+    /// Without those on closed ports, which MockNet never sees.
+    pub connections_refused: u64,
+    pub connections_hung: u64,
+    /// Connections whose logins were rejected although they were right.
+    pub logins_rejected: u64,
+    pub sessions_dropped: u64,
+    /// Connections closed because the device already had too many.
+    pub over_session_limit: u64,
 }
 
 /// How often clients of one profile sent a command.
@@ -131,6 +147,8 @@ pub enum DeviceActivityKind {
     Command,
     /// A command that got the unknown-command error.
     UnmatchedCommand,
+    /// Something that MockNet did wrong on purpose.
+    Fault,
 }
 
 /// Something a client did on one device.
@@ -139,7 +157,7 @@ pub struct DeviceActivity {
     /// Unix time in milliseconds.
     pub time_ms: u64,
     pub kind: DeviceActivityKind,
-    /// The command, or the username and address of the client.
+    /// The command, the username and address of the client, or the fault.
     pub text: String,
 }
 
@@ -157,6 +175,10 @@ impl Activity {
             response_seconds: Duration::from_micros(self.response_microseconds.load(Relaxed))
                 .as_secs_f64(),
         }
+    }
+
+    pub fn fault_counts(&self) -> FaultCounts {
+        *lock(&self.faults)
     }
 
     /// The most-used commands, most frequent first.
@@ -295,6 +317,30 @@ impl Observer for Activity {
             DeviceActivityKind::Command
         };
         self.device_event(command.device.id(), kind, text);
+    }
+
+    fn fault(&self, fault: &Fault<'_>) {
+        let text = {
+            let mut counts = lock(&self.faults);
+            let (count, text) = match fault.kind {
+                FaultKind::ConnectionRefused => {
+                    (&mut counts.connections_refused, "Refused a connection")
+                }
+                FaultKind::ConnectionHung => {
+                    (&mut counts.connections_hung, "Left a connection hanging")
+                }
+                FaultKind::LoginRejected => (&mut counts.logins_rejected, "Rejected a good login"),
+                FaultKind::SessionDropped => (&mut counts.sessions_dropped, "Dropped a session"),
+                FaultKind::SessionLimit => (
+                    &mut counts.over_session_limit,
+                    "Closed a connection over the session limit",
+                ),
+            };
+            *count += 1;
+            text
+        };
+        let text = format!("{text} from {}", fault.client);
+        self.device_event(fault.device.id(), DeviceActivityKind::Fault, text);
     }
 }
 

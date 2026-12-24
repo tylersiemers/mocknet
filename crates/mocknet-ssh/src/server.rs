@@ -1,16 +1,17 @@
 //! Listeners and connection setup.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use mocknet_core::Device;
+use mocknet_core::{Admission, Device, Dice};
 use russh::SshId;
 use russh::server::Config;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
@@ -18,8 +19,9 @@ use tracing::{debug, warn};
 use crate::endpoint::Endpoint;
 use crate::handler::{Connection, login_methods};
 use crate::host_key;
-use crate::locator::{DeviceLocator, PortMap};
-use crate::observer::Observer;
+use crate::locator::{DeviceLocator, DeviceMap};
+use crate::observer::{FaultKind, Observer};
+use crate::visit::Visit;
 
 const DEFAULT_SSH_VERSION: &str = "MockNet";
 const REJECTION_DELAY: Duration = Duration::from_secs(1);
@@ -31,6 +33,11 @@ const HANDSHAKE_SLOT_TIME: Duration = Duration::from_secs(1);
 const IDENTIFICATION_TIMEOUT: Duration = Duration::from_secs(60);
 const CHANNEL_WINDOW: u32 = 64 * 1024;
 const MAX_CHANNELS: usize = 10;
+/// How long an injected hang lasts if the client does not give up.
+const MAX_HANG: Duration = Duration::from_secs(60 * 60);
+/// Connections that may wait for the one listener of IP mode. The system lowers
+/// this to its own limit, on Linux `net.core.somaxconn`.
+const SHARED_BACKLOG: u32 = 65_535;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -50,31 +57,83 @@ pub struct Options {
 
 /// Serves devices, which can come and go while it runs.
 pub struct Server {
-    ports: Arc<PortMap>,
-    listen: IpAddr,
-    /// The task that accepts connections on each port.
+    /// The task that accepts connections on each port. Empty in IP mode, where
+    /// one task does so for all devices.
     listeners: Mutex<HashMap<u16, JoinHandle<()>>>,
+    shares_listener: bool,
+    /// The listener of IP mode, until [`Self::start`].
+    waiting: Mutex<Option<TcpListener>>,
     shared: Arc<Shared>,
 }
 
 struct Shared {
     seed: u64,
-    locator: Arc<dyn DeviceLocator>,
+    locator: Box<dyn DeviceLocator>,
     observer: Arc<dyn Observer>,
     handshakes: Semaphore,
     accept_errors: LogThrottle,
 }
 
+/// The right to serve a device at an address, from [`Server::bind`].
+#[derive(Debug)]
+pub struct Binding {
+    address: SocketAddr,
+    /// Missing in IP mode.
+    listener: Option<TcpListener>,
+}
+
 impl Server {
-    pub fn new(seed: u64, listen: IpAddr, options: Options, observer: Arc<dyn Observer>) -> Self {
-        let ports = Arc::new(PortMap::default());
+    /// Port mode: every device gets a listener of its own.
+    pub fn with_ports(seed: u64, options: Options, observer: Arc<dyn Observer>) -> Self {
+        let locator = Box::new(DeviceMap::<u16>::default());
+        Self::new(seed, locator, false, options, observer)
+    }
+
+    /// IP mode: one listener on `port` of every local address. The address that
+    /// a client connected to tells which device it wants. Clients have to wait
+    /// until [`Self::start`].
+    pub fn with_addresses(
+        seed: u64,
+        port: u16,
+        options: Options,
+        observer: Arc<dyn Observer>,
+    ) -> Result<Self, ServerError> {
+        let address = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port);
+        let listen = || {
+            let socket = TcpSocket::new_v4()?;
+            socket.set_reuseaddr(true)?;
+            socket.bind(address)?;
+            socket.listen(SHARED_BACKLOG)
+        };
+        let listener = listen().map_err(|source| ServerError::Listen { address, source })?;
+        let locator = Box::new(DeviceMap::<IpAddr>::default());
+        let server = Self::new(seed, locator, true, options, observer);
+        *lock(&server.waiting) = Some(listener);
+        Ok(server)
+    }
+
+    /// Lets clients in, once the first devices are there. Without them, the
+    /// clients of IP mode would be sent away.
+    pub fn start(&self) {
+        if let Some(listener) = lock(&self.waiting).take() {
+            tokio::spawn(accept(listener, Arc::clone(&self.shared)));
+        }
+    }
+
+    fn new(
+        seed: u64,
+        locator: Box<dyn DeviceLocator>,
+        shares_listener: bool,
+        options: Options,
+        observer: Arc<dyn Observer>,
+    ) -> Self {
         Self {
-            ports: Arc::clone(&ports),
-            listen,
             listeners: Mutex::default(),
+            shares_listener,
+            waiting: Mutex::default(),
             shared: Arc::new(Shared {
                 seed,
-                locator: ports,
+                locator,
                 observer,
                 handshakes: Semaphore::new(options.max_concurrent_handshakes),
                 accept_errors: LogThrottle::new(),
@@ -82,37 +141,40 @@ impl Server {
         }
     }
 
-    /// Opens a port without serving it yet, to learn whether it is free.
-    pub async fn bind(&self, port: u16) -> Result<TcpListener, ServerError> {
-        let address = SocketAddr::new(self.listen, port);
-        TcpListener::bind(address)
-            .await
-            .map_err(|source| ServerError::Listen { address, source })
+    /// Reserves an address without serving it yet, to learn whether it is free.
+    pub async fn bind(&self, address: SocketAddr) -> Result<Binding, ServerError> {
+        let listener = if self.shares_listener {
+            None
+        } else {
+            let listener = TcpListener::bind(address).await;
+            Some(listener.map_err(|source| ServerError::Listen { address, source })?)
+        };
+        Ok(Binding { address, listener })
     }
 
-    /// Serves a device on a port from [`Self::bind`].
-    pub fn serve(&self, port: u16, listener: TcpListener, endpoint: Arc<Endpoint>) {
-        self.ports.insert(port, endpoint);
-        let task = tokio::spawn(accept(listener, Arc::clone(&self.shared)));
-        self.listeners().insert(port, task);
+    pub fn serve(&self, binding: Binding, endpoint: Arc<Endpoint>) {
+        let Binding { address, listener } = binding;
+        self.shared.locator.insert(address, endpoint);
+        if let Some(listener) = listener {
+            let task = tokio::spawn(accept(listener, Arc::clone(&self.shared)));
+            lock(&self.listeners).insert(address.port(), task);
+        }
     }
 
-    /// Closes a port. Connections made through it stay open.
-    pub async fn stop(&self, port: u16) {
-        let task = self.listeners().remove(&port);
+    /// Stops serving an address. Connections made to it stay open.
+    pub async fn stop(&self, address: SocketAddr) {
+        let task = lock(&self.listeners).remove(&address.port());
         if let Some(task) = task {
             task.abort();
             // The port is only free once the task is gone.
             let _ = task.await;
         }
-        self.ports.remove(port);
+        self.shared.locator.remove(address);
     }
+}
 
-    fn listeners(&self) -> MutexGuard<'_, HashMap<u16, JoinHandle<()>>> {
-        self.listeners
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn accept(listener: TcpListener, shared: Arc<Shared>) {
@@ -156,34 +218,71 @@ impl Drop for Counted<'_> {
 
 async fn serve(stream: TcpStream, peer: SocketAddr, shared: &Shared) -> Result<(), russh::Error> {
     let Some(endpoint) = shared.locator.locate(stream.local_addr()?) else {
-        return Ok(());
+        // No device has this address, or it is disabled. The listener already
+        // accepted, so this is as close to refusing as it gets.
+        return Ok(stream.set_zero_linger()?);
     };
     let _counted = Counted::new(shared.observer.as_ref());
+    let device = endpoint.device().id();
+    let dice = Dice::new(shared.seed, device, endpoint.count_connection());
+    let visit = Visit::new(
+        Arc::clone(&endpoint),
+        Arc::clone(&shared.observer),
+        peer,
+        dice,
+    );
+    let faults = endpoint.faults();
+    match dice.admission(&faults) {
+        Admission::Serve => {}
+        Admission::Refuse => {
+            visit.report(FaultKind::ConnectionRefused);
+            return Ok(stream.set_zero_linger()?);
+        }
+        Admission::Hang => {
+            visit.report(FaultKind::ConnectionHung);
+            return Ok(hang(stream, &endpoint).await?);
+        }
+    }
+    let Some(_place) = endpoint.take_place(faults.session_limit()) else {
+        visit.report(FaultKind::SessionLimit);
+        return Ok(());
+    };
+    let visit = Arc::new(visit);
     tokio::select! {
-        result = converse(stream, peer, &endpoint, shared) => result,
+        result = converse(stream, Arc::clone(&visit), shared) => result,
         () = endpoint.closed() => Ok(()),
+        () = visit.dropped() => Ok(()),
+    }
+}
+
+/// Never answers, but notices when the client gives up.
+async fn hang(mut stream: TcpStream, endpoint: &Endpoint) -> std::io::Result<()> {
+    let mut ignored = [0; 256];
+    let given_up = async {
+        while stream.read(&mut ignored).await? > 0 {}
+        Ok(())
+    };
+    tokio::select! {
+        result = given_up => result,
+        () = endpoint.closed() => Ok(()),
+        // A client whose computer is gone never says so.
+        () = tokio::time::sleep(MAX_HANG) => Ok(()),
     }
 }
 
 /// Dropping the returned future ends the connection.
 async fn converse(
     stream: TcpStream,
-    peer: SocketAddr,
-    endpoint: &Arc<Endpoint>,
+    visit: Arc<Visit>,
     shared: &Shared,
 ) -> Result<(), russh::Error> {
-    let config = config(shared.seed, &endpoint.device());
+    let config = config(shared.seed, &visit.endpoint.device());
     // `Config::nodelay` only applies to sockets that `russh` accepts itself.
     // Without this every login waits for a delayed acknowledgement or two.
     stream.set_nodelay(true)?;
 
     let (key_exchanged, exchanged) = oneshot::channel();
-    let handler = Connection::new(
-        Arc::clone(endpoint),
-        Arc::clone(&shared.observer),
-        peer,
-        key_exchanged,
-    );
+    let handler = Connection::new(visit, key_exchanged);
 
     // This part only swaps version strings and costs next to nothing, so it is
     // not limited. A client that connects and says nothing takes no slot.

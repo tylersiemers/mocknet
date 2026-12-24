@@ -88,11 +88,12 @@ pub async fn devices(
             let generated = profile.generated_variables();
             let generated =
                 generated.filter_map(|name| Some((name.to_owned(), device.variable(name)?)));
+            let address = state.fleet.addressing().public(record);
             ExportedDevice {
                 id: record.id,
                 hostname: record.hostname.clone(),
-                address: state.address.to_string(),
-                port: record.port,
+                address: address.ip().to_string(),
+                port: address.port(),
                 username,
                 password,
                 vendor: profile.vendor().to_owned(),

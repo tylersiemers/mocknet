@@ -65,8 +65,12 @@ const columns = column.columns([
   column.accessor("enabled", {
     header: "State",
     enableSorting: false,
-    cell: ({ getValue }) =>
-      getValue() ? <Badge tone="good">Enabled</Badge> : <Badge tone="warn">Disabled</Badge>,
+    cell: ({ row, getValue }) => (
+      <span className="flex gap-1">
+        {getValue() ? <Badge tone="good">Enabled</Badge> : <Badge tone="warn">Disabled</Badge>}
+        {row.original.has_faults && <Badge tone="warn">Faults</Badge>}
+      </span>
+    ),
   }),
 ]);
 
@@ -77,7 +81,7 @@ const WIDTHS: Record<string, string> = {
   profile: "9rem",
   tags: "auto",
   custom_commands: "6rem",
-  enabled: "6rem",
+  enabled: "9rem",
 };
 
 /**

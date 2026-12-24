@@ -14,6 +14,7 @@ const PAGES = [
   { href: "/", label: "Dashboard" },
   { href: "/devices/", label: "Devices" },
   { href: "/profiles/", label: "Profiles" },
+  { href: "/faults/", label: "Faults" },
 ];
 
 function Status() {

@@ -22,8 +22,25 @@ pub struct Command<'a> {
     /// Whether the client was shown the unknown-command error. Modes that accept
     /// anything silently show none.
     pub unmatched: bool,
-    /// From reading the command until the connection took the answer.
+    /// From reading the command until the connection took the answer, injected
+    /// delays included.
     pub elapsed: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultKind {
+    ConnectionRefused,
+    ConnectionHung,
+    LoginRejected,
+    SessionDropped,
+    SessionLimit,
+}
+
+/// A fault that was injected into a connection.
+pub struct Fault<'a> {
+    pub device: &'a Device,
+    pub client: SocketAddr,
+    pub kind: FaultKind,
 }
 
 /// Called from the tasks that serve clients, so it must return quickly.
@@ -35,4 +52,5 @@ pub trait Observer: Send + Sync + 'static {
     /// Follows every `logged_in`.
     fn logged_out(&self, login: &Login<'_>);
     fn command(&self, command: &Command<'_>);
+    fn fault(&self, fault: &Fault<'_>);
 }

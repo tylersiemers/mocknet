@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/addressing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tell how clients reach the devices: by port or by IP address. */
+        get: operations["read_addressing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/commands/top": {
         parameters: {
             query?: never;
@@ -249,6 +266,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/faults/injected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count the faults that were injected since the server started. */
+        get: operations["injected_faults"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/faults/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the fault policies by name. */
+        get: operations["list_fault_policies"];
+        put?: never;
+        /**
+         * Create a fault policy.
+         * @description When several policies reach a device, each setting comes from the nearest
+         *     one that has it: first those that name the device, then those that name one
+         *     of its tags, then those for the fleet. Among equals, the first by name wins.
+         */
+        post: operations["create_fault_policy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/faults/policies/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a fault policy. */
+        get: operations["read_fault_policy"];
+        /** Replace a fault policy. */
+        put: operations["replace_fault_policy"];
+        post?: never;
+        /** Delete a fault policy. */
+        delete: operations["delete_fault_policy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/faults/policies/{name}/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Apply a fault policy to more devices, or to fewer. */
+        patch: operations["change_fault_policy_devices"];
+        trace?: never;
+    };
+    "/api/v1/faults/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Repeat the random faults from the start, as after a restart of the server.
+         * @description Random faults depend on the seed, the device, and how many connections that
+         *     device had before. This sets the number of connections back to zero.
+         */
+        post: operations["restart_faults"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics": {
         parameters: {
             query?: never;
@@ -395,13 +509,32 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Which address belongs to which device. */
+        Addressing: {
+            /**
+             * @description Where clients find the devices, which is not always where MockNet
+             *     listens.
+             */
+            address: string;
+            /** @enum {string} */
+            mode: "port";
+        } | {
+            /** @enum {string} */
+            mode: "ip";
+            network: string;
+            /** Format: int32 */
+            port: number;
+        };
         /** @description Which devices were created. */
         BulkCreated: {
             created: number;
+            /** @description Where to connect to the first and the last of them. */
+            first_address: string;
             /** Format: int32 */
             first_id: number;
             /** Format: int32 */
             first_port: number;
+            last_address: string;
             /** Format: int32 */
             last_id: number;
             /** Format: int32 */
@@ -412,6 +545,8 @@ export interface components {
             /** Format: int32 */
             count: number;
             credentials?: components["schemas"]["Credentials"];
+            /** @description By default the first free range of the network. Only used in IP mode. */
+            first_address?: string | null;
             /**
              * Format: int32
              * @description By default the next ID that was never used.
@@ -470,6 +605,13 @@ export interface components {
         CredentialKeyword: "accept-any";
         /** @description `accept-any`, or the one username and password that a device accepts. */
         Credentials: components["schemas"]["CredentialKeyword"] | components["schemas"]["Password"];
+        /** @description Time to wait before answering a command. Equal values make it fixed. */
+        Delay: {
+            /** Format: int32 */
+            max_ms: number;
+            /** Format: int32 */
+            min_ms: number;
+        };
         /** @description The devices to delete. */
         DeleteMany: {
             ids: number[];
@@ -480,7 +622,7 @@ export interface components {
         /** @description Something a client did on one device. */
         DeviceActivity: {
             kind: components["schemas"]["DeviceActivityKind"];
-            /** @description The command, or the username and address of the client. */
+            /** @description The command, the username and address of the client, or the fault. */
             text: string;
             /**
              * Format: int64
@@ -489,9 +631,10 @@ export interface components {
             time_ms: number;
         };
         /** @enum {string} */
-        DeviceActivityKind: "logged_in" | "login_failed" | "logged_out" | "command" | "unmatched_command";
+        DeviceActivityKind: "logged_in" | "login_failed" | "logged_out" | "command" | "unmatched_command" | "fault";
         DeviceDetail: components["schemas"]["DeviceSummary"] & {
             commands: components["schemas"]["CommandSource"][];
+            faults: components["schemas"]["EffectiveFaults"];
             /** @description Every variable that templates see, generated and inherited ones included. */
             values: {
                 [key: string]: string;
@@ -513,11 +656,16 @@ export interface components {
             /** @description How many custom commands the device has. */
             custom_commands: number;
             enabled: boolean;
+            /** @description Whether a fault policy makes this device misbehave. */
+            has_faults: boolean;
             hostname: string;
             /** Format: int32 */
             id: number;
             os: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Port to connect to. In IP mode it is the same for every device.
+             */
             port: number;
             profile: string;
             tags: string[];
@@ -528,12 +676,17 @@ export interface components {
          *     `variables` and `commands` are replaced as a whole.
          */
         DeviceUpdate: {
+            /** @description Only used in IP mode. */
+            address?: string | null;
             commands?: components["schemas"]["CommandSource"][] | null;
             credentials?: components["schemas"]["Credentials"] | null;
             /** @description Disabling a device drops its sessions. */
             enabled?: boolean | null;
             hostname?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Not used in IP mode.
+             */
             port?: number | null;
             profile?: string | null;
             tags?: string[] | null;
@@ -550,6 +703,17 @@ export interface components {
             overridden_by?: string | null;
             /** @description The profile that defines it, or nothing for a custom command. */
             profile?: string | null;
+        };
+        /** @description What applies to one device. */
+        EffectiveFaults: {
+            faults: components["schemas"]["Faults"];
+            /**
+             * @description The policy that each setting comes from, such as
+             *     `{"delay": "slow-lab"}`.
+             */
+            from: {
+                [key: string]: string;
+            };
         };
         ErrorBody: {
             /** @description What went wrong, for people to read. */
@@ -577,6 +741,77 @@ export interface components {
             /** @description If the device accepts any credentials, these are examples. */
             username: string;
             vendor: string;
+        };
+        /**
+         * @description Faults that were injected since the server started. Delays and slow output
+         *     are not counted.
+         */
+        FaultCounts: {
+            /** Format: int64 */
+            connections_hung: number;
+            /**
+             * Format: int64
+             * @description Without those on closed ports, which MockNet never sees.
+             */
+            connections_refused: number;
+            /**
+             * Format: int64
+             * @description Connections whose logins were rejected although they were right.
+             */
+            logins_rejected: number;
+            /**
+             * Format: int64
+             * @description Connections closed because the device already had too many.
+             */
+            over_session_limit: number;
+            /** Format: int64 */
+            sessions_dropped: number;
+        };
+        /** @description Faults for the whole fleet, for tags or for single devices. */
+        FaultPolicy: {
+            /** @description Apply to the devices with these IDs. */
+            devices?: number[];
+            enabled?: boolean;
+            faults: components["schemas"]["Faults"];
+            /** @description Apply to every device. */
+            fleet?: boolean;
+            name: string;
+            /** @description Apply to devices with any of these tags. */
+            tags?: string[];
+        };
+        /**
+         * @description Faults to inject. What is left out is not decided here. Rates are shares
+         *     from 0 to 1.
+         */
+        Faults: {
+            /**
+             * Format: double
+             * @description Share of connections on which every login is rejected.
+             */
+            auth_failure_rate?: number | null;
+            delay?: components["schemas"]["Delay"] | null;
+            /**
+             * Format: double
+             * @description Share of commands during whose output the connection is dropped.
+             */
+            drop_rate?: number | null;
+            /**
+             * Format: double
+             * @description Share of connections that are accepted and then never answered.
+             */
+            hang_rate?: number | null;
+            /**
+             * Format: int32
+             * @description Connections that one device serves at once. 0 means any number.
+             */
+            max_sessions?: number | null;
+            /**
+             * Format: double
+             * @description Share of connections that are refused. With 1, the port is closed. With
+             *     less, or in IP mode, connections are reset as soon as they are made.
+             */
+            refuse_rate?: number | null;
+            slow_output?: components["schemas"]["SlowOutput"] | null;
         };
         /**
          * @description What a pipe keyword does. Profiles choose the keywords.
@@ -629,6 +864,8 @@ export interface components {
         };
         /** @description A device to create. */
         NewDevice: {
+            /** @description By default the first free address of the network. Only used in IP mode. */
+            address?: string | null;
             /** @description Take precedence over the profile's commands. */
             commands?: components["schemas"]["CommandSource"][];
             /** @description By default any username is accepted with any password or key. */
@@ -644,7 +881,7 @@ export interface components {
             id?: number | null;
             /**
              * Format: int32
-             * @description By default the first free port from 20000.
+             * @description By default the first free port from 20000. Not used in IP mode.
              */
             port?: number | null;
             profile: string;
@@ -672,6 +909,16 @@ export interface components {
          *     `{ regex: ... }`, which must match the whole command.
          */
         PatternSource: string | components["schemas"]["RegexSource"];
+        PolicyDetail: components["schemas"]["FaultPolicy"] & {
+            /** @description How many devices the policy reaches. None while it is disabled. */
+            reaches: number;
+        };
+        /** @description Devices to add to a policy or to take out of it, by ID. */
+        PolicyDevices: {
+            add?: number[];
+            /** @description Devices that the policy reaches in another way stay affected. */
+            remove?: number[];
+        };
         Preview: {
             /** @description Whether the command ends the session. */
             exits: boolean;
@@ -788,6 +1035,16 @@ export interface components {
              */
             omitted: number;
         };
+        /** @description Output in small pieces with a pause between them. */
+        SlowOutput: {
+            /** Format: int32 */
+            chunk_bytes: number;
+            /**
+             * Format: int32
+             * @description 0 turns slow output off.
+             */
+            interval_ms: number;
+        };
         TagCount: {
             devices: number;
             tag: string;
@@ -823,6 +1080,25 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    read_addressing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Addressing"];
+                };
+            };
+        };
+    };
     top_commands: {
         parameters: {
             query?: {
@@ -900,7 +1176,7 @@ export interface operations {
     list_devices: {
         parameters: {
             query?: {
-                /** @description Part of the hostname, a tag or the port. */
+                /** @description Part of the hostname, a tag or the port, in IP mode the address. */
                 search?: string;
                 profile?: string;
                 tag?: string;
@@ -970,7 +1246,7 @@ export interface operations {
     delete_matching_devices: {
         parameters: {
             query?: {
-                /** @description Part of the hostname, a tag or the port. */
+                /** @description Part of the hostname, a tag or the port, in IP mode the address. */
                 search?: string;
                 profile?: string;
                 tag?: string;
@@ -1128,7 +1404,7 @@ export interface operations {
         parameters: {
             query: {
                 format: "csv" | "json" | "ansible";
-                /** @description Part of the hostname, a tag or the port. */
+                /** @description Part of the hostname, a tag or the port, in IP mode the address. */
                 search?: string;
                 profile?: string;
                 tag?: string;
@@ -1163,7 +1439,7 @@ export interface operations {
     list_device_ids: {
         parameters: {
             query?: {
-                /** @description Part of the hostname, a tag or the port. */
+                /** @description Part of the hostname, a tag or the port, in IP mode the address. */
                 search?: string;
                 profile?: string;
                 tag?: string;
@@ -1521,6 +1797,249 @@ export interface operations {
                 content: {
                     "text/event-stream": components["schemas"]["Update"];
                 };
+            };
+        };
+    };
+    injected_faults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaultCounts"];
+                };
+            };
+        };
+    };
+    list_fault_policies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyDetail"][];
+                };
+            };
+        };
+    };
+    create_fault_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaultPolicy"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyDetail"];
+                };
+            };
+            /** @description The name is taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    read_fault_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyDetail"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    replace_fault_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaultPolicy"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyDetail"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The port of a device that no longer refuses connections is in use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_fault_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    change_fault_policy_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyDevices"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyDetail"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A device does not exist */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    restart_faults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

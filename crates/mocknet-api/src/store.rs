@@ -1,8 +1,10 @@
 //! The SQLite database. It is read once at startup and written on each change;
 //! nothing else is served from it.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use mocknet_core::FaultPolicy;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqliteRow};
@@ -22,6 +24,11 @@ pub enum StoreError {
         column: &'static str,
         message: String,
     },
+    #[error("database: fault policy {name:?} is unreadable: {source}")]
+    Policy {
+        name: String,
+        source: serde_json::Error,
+    },
     #[error("database: cannot write {0}")]
     Encode(#[from] serde_json::Error),
 }
@@ -33,7 +40,11 @@ pub struct Contents {
     pub profiles: Vec<(String, String)>,
     pub devices: Vec<DeviceRecord>,
     pub next_device_id: u32,
+    pub policies: Policies,
 }
+
+/// Fault policies by name.
+pub type Policies = BTreeMap<String, FaultPolicy>;
 
 #[derive(Debug)]
 pub struct Store(SqliteConnection);
@@ -72,7 +83,16 @@ impl Store {
         let rows = sqlx::query("SELECT * FROM devices ORDER BY id")
             .fetch_all(&mut self.0)
             .await?;
+        let policies: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, policy FROM fault_policies")
+                .fetch_all(&mut self.0)
+                .await?;
+        let policy = |(name, json): (String, String)| match serde_json::from_str(&json) {
+            Ok(policy) => Ok((name, policy)),
+            Err(source) => Err(StoreError::Policy { name, source }),
+        };
         Ok(Some(Contents {
+            policies: policies.into_iter().map(policy).collect::<Result<_, _>>()?,
             profiles,
             devices: rows.iter().map(device).collect::<Result<_, _>>()?,
             next_device_id: u32::try_from(next).unwrap_or(u32::MAX),
@@ -92,6 +112,7 @@ impl Store {
         for device in &contents.devices {
             put_device(&mut transaction, device).await?;
         }
+        put_policies(&mut transaction, &contents.policies).await?;
         put_next_id(&mut transaction, contents.next_device_id).await?;
         Ok(transaction.commit().await?)
     }
@@ -129,7 +150,19 @@ impl Store {
         Ok(transaction.commit().await?)
     }
 
-    pub async fn delete_devices(&mut self, ids: &[u32]) -> Result<(), StoreError> {
+    /// Replaces all fault policies.
+    pub async fn put_policies(&mut self, policies: &Policies) -> Result<(), StoreError> {
+        let mut transaction = self.0.begin().await?;
+        put_policies(&mut transaction, policies).await?;
+        Ok(transaction.commit().await?)
+    }
+
+    /// Also stores the fault policies, which may have named these devices.
+    pub async fn delete_devices(
+        &mut self,
+        ids: &[u32],
+        policies: &Policies,
+    ) -> Result<(), StoreError> {
         let mut transaction = self.0.begin().await?;
         for id in ids {
             sqlx::query("DELETE FROM devices WHERE id = ?")
@@ -137,8 +170,26 @@ impl Store {
                 .execute(&mut *transaction)
                 .await?;
         }
+        put_policies(&mut transaction, policies).await?;
         Ok(transaction.commit().await?)
     }
+}
+
+async fn put_policies(
+    connection: &mut SqliteConnection,
+    policies: &Policies,
+) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM fault_policies")
+        .execute(&mut *connection)
+        .await?;
+    for (name, policy) in policies {
+        sqlx::query("INSERT INTO fault_policies (name, policy) VALUES (?, ?)")
+            .bind(name)
+            .bind(json(policy)?)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn put_profile(
@@ -163,16 +214,17 @@ async fn put_device(
 ) -> Result<(), StoreError> {
     sqlx::query(
         "INSERT INTO devices
-             (id, hostname, port, profile, enabled, credentials, tags, variables, commands)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (id, hostname, port, address, profile, enabled, credentials, tags, variables, commands)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
-             hostname = excluded.hostname, port = excluded.port, profile = excluded.profile,
-             enabled = excluded.enabled, credentials = excluded.credentials,
+             hostname = excluded.hostname, port = excluded.port, address = excluded.address,
+             profile = excluded.profile, enabled = excluded.enabled, credentials = excluded.credentials,
              tags = excluded.tags, variables = excluded.variables, commands = excluded.commands",
     )
     .bind(device.id)
     .bind(&device.hostname)
     .bind(device.port)
+    .bind(device.address.map(|address| address.to_string()))
     .bind(&device.profile)
     .bind(device.enabled)
     .bind(json(&device.credentials)?)
@@ -212,10 +264,19 @@ fn device(row: &SqliteRow) -> Result<DeviceRecord, StoreError> {
         })
     }
     let id = row.try_get("id")?;
+    let address: Option<String> = row.try_get("address")?;
+    let address = address.map(|text| {
+        text.parse().map_err(|_| StoreError::Column {
+            id,
+            column: "address",
+            message: text,
+        })
+    });
     Ok(DeviceRecord {
         id: row.try_get("id")?,
         hostname: row.try_get("hostname")?,
         port: row.try_get("port")?,
+        address: address.transpose()?,
         profile: row.try_get("profile")?,
         enabled: row.try_get("enabled")?,
         credentials: parse(row, id, "credentials")?,

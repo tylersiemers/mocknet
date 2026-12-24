@@ -161,7 +161,7 @@ test("a device can be changed and shows what clients did", async ({ page }) => {
   await expect(dialog(page).getByRole("alert")).toContainText("already");
   await dialog(page).getByLabel("Hostname").fill("renamed");
   await dialog(page).getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("heading", { name: "renamed" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "renamed", exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Delete" }).first().click();
   await dialog(page).getByRole("button", { name: "Delete" }).click();
@@ -246,4 +246,61 @@ test("profiles are imported from YAML", async ({ page }) => {
   await picker.setInputFiles(file("{ name: child, extends: cisco-ios, os: Other }"));
   await dialog(page).getByRole("button", { name: "Replace" }).click();
   await expect(row(page, "child")).toContainText("Other");
+});
+
+test("faults are created, applied to devices, seen and turned off", async ({ page }) => {
+  await page.goto("/faults/");
+  await expect(page.getByText("Every device answers quickly and correctly.")).toBeVisible();
+  await page.getByRole("button", { name: "New policy" }).click();
+  await dialog(page).getByLabel("Name").fill("down");
+  await expect(dialog(page).getByRole("button", { name: "Create policy" })).toBeDisabled();
+  await dialog(page).getByLabel("Refused connections").check();
+  await dialog(page).getByLabel("Share of refused connections").fill("100");
+  await dialog(page).getByRole("button", { name: "Create policy" }).click();
+  await expect(row(page, "down")).toContainText("Refuses 100% of connections");
+  await expect(row(page, "down")).toContainText("Nothing yet");
+
+  await page.getByRole("button", { name: "New policy" }).click();
+  await dialog(page).getByLabel("Name").fill("slow lab");
+  await dialog(page).getByLabel("Response delay").check();
+  await dialog(page).getByLabel("Shortest delay").fill("700");
+  await dialog(page).getByLabel("Longest delay").fill("700");
+  await dialog(page).getByLabel("Tags").fill("lab");
+  await dialog(page).getByRole("button", { name: "Create policy" }).click();
+  await expect(row(page, "slow lab")).toContainText("Answers after 700 ms");
+  let started = Date.now();
+  expect(await ssh(21010, "show version")).toContain("dev-00011");
+  expect(Date.now() - started).toBeGreaterThan(700);
+
+  await page.getByRole("link", { name: "Devices" }).click();
+  await page.getByLabel("Search").fill("dev-00014");
+  await page.getByLabel("Select dev-00014").check();
+  await page.getByRole("button", { name: "Faults" }).click();
+  await dialog(page).getByLabel("Fault policy").selectOption("down");
+  await dialog(page).getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByText("down applied to 1 device.")).toBeVisible();
+  await expect(ssh(21013, "show version")).rejects.toThrow("refused");
+  await row(page, "dev-00014").getByRole("link").click();
+  await expect(row(page, "Refuses 100% of connections")).toContainText("down");
+  await expect(row(page, "Answers after 700 ms")).toContainText("slow lab");
+
+  await page.getByRole("link", { name: "Faults", exact: true }).click();
+  await row(page, "down").getByRole("button", { name: "Edit" }).click();
+  await expect(dialog(page).getByLabel("Device IDs")).toHaveValue("14");
+  await dialog(page).getByLabel("Refused connections", { exact: true }).uncheck();
+  await dialog(page).getByLabel("Failed logins").check();
+  await dialog(page).getByLabel("Share of failed logins").fill("100");
+  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await expect(row(page, "down")).toContainText("Rejects 100% of logins");
+  await expect(ssh(21013, "show version")).rejects.toThrow("Permission denied");
+  const rejected = page.locator("dl > div").filter({ hasText: "Logins rejected" });
+  await expect(rejected.locator("dd")).toHaveText("1");
+
+  await row(page, "down").getByRole("button", { name: "Delete" }).click();
+  await dialog(page).getByRole("button", { name: "Delete" }).click();
+  await row(page, "slow lab").getByRole("button", { name: "Turn off" }).click();
+  await expect(row(page, "slow lab").getByText("Off", { exact: true })).toBeVisible();
+  started = Date.now();
+  expect(await ssh(21013, "show version")).toContain("dev-00014");
+  expect(Date.now() - started).toBeLessThan(700);
 });

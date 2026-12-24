@@ -182,6 +182,25 @@ fn exposition(state: &ApiState) -> String {
         "Commands that got the unknown-command error.",
         &[("", totals.unmatched.to_string())],
     );
+    let faults = state.activity.fault_counts();
+    metric(
+        "faults_injected_total",
+        "counter",
+        "Faults injected into connections, without delays and slow output.",
+        &[
+            ("{kind=\"refused\"}", faults.connections_refused.to_string()),
+            ("{kind=\"hung\"}", faults.connections_hung.to_string()),
+            (
+                "{kind=\"login_rejected\"}",
+                faults.logins_rejected.to_string(),
+            ),
+            ("{kind=\"dropped\"}", faults.sessions_dropped.to_string()),
+            (
+                "{kind=\"session_limit\"}",
+                faults.over_session_limit.to_string(),
+            ),
+        ],
+    );
     let mut cumulative = 0;
     let limits = BUCKETS.iter().map(f64::to_string);
     let mut samples: Vec<(String, String)> = limits

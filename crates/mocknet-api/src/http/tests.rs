@@ -1,4 +1,4 @@
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path as FilePath;
 use std::task::Poll;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::file_limit::FileLimit;
+use crate::fleet::Setup;
 use crate::store::Store;
 
 const BASE: &str = r#"
@@ -40,30 +41,43 @@ struct Api {
 }
 
 impl Api {
+    async fn open(store: Store) -> Self {
+        let address = IpAddr::from(Ipv4Addr::LOCALHOST);
+        let listen = address;
+        Self::open_with(store, Addressing::Port { listen, address }).await
+    }
+
     /// Starts from a database, filling it if it is new.
-    async fn open(mut store: Store) -> Self {
+    async fn open_with(mut store: Store, addressing: Addressing) -> Self {
         let stored = store.load().await.unwrap();
         let new = stored.is_none();
         let contents = stored.unwrap_or_else(|| {
             let profiles = [BASE, CHILD]
                 .map(|yaml| (ProfileSource::from_yaml(yaml).unwrap(), yaml.to_owned()));
-            Fleet::plan(profiles.into(), Vec::new(), Vec::new()).unwrap()
+            Fleet::plan(profiles.into(), Vec::new(), Vec::new(), Vec::new()).unwrap()
         });
         let activity = Arc::new(Activity::default());
         let options = Options {
             max_concurrent_handshakes: 8,
         };
-        let address = IpAddr::from(Ipv4Addr::LOCALHOST);
         let observer = Arc::clone(&activity) as Arc<dyn Observer>;
-        let server = Server::new(1, address, options, observer);
-        let limit = FileLimit::raise().unwrap();
-        let fleet = Fleet::start(1, server, limit, store, contents, new);
+        let setup = Setup {
+            seed: 1,
+            addressing,
+            server: match addressing {
+                Addressing::Port { .. } => Server::with_ports(1, options, observer),
+                Addressing::Ip { port, .. } => {
+                    Server::with_addresses(1, port, options, observer).unwrap()
+                }
+            },
+            file_limit: FileLimit::raise().unwrap(),
+        };
+        let fleet = Fleet::start(setup, store, contents, new);
         let fleet = fleet.await.unwrap();
         let state = ApiState {
             fleet: Arc::clone(&fleet),
             live: Live::start(Arc::clone(&fleet), Arc::clone(&activity)),
             activity,
-            address,
         };
         let router = router(state, FilePath::new("no web UI"));
         Self { router, fleet }
@@ -750,4 +764,234 @@ async fn the_web_ui_is_served_next_to_the_api() {
     assert_eq!((status, text.as_str()), (404, "lost"));
     let (status, _, text) = get("/%2e%2e/Cargo.toml").await;
     assert_eq!((status, text.as_str()), (404, "lost"));
+}
+
+async fn policy(api: &Api, body: Value) -> Value {
+    let (status, policy) = api.call("POST", "/faults/policies", body).await;
+    assert_eq!(status, 201, "{policy}");
+    policy
+}
+
+#[tokio::test]
+async fn fault_policies_reach_devices_by_id_tag_or_fleet() {
+    let folder = tempfile::tempdir().unwrap();
+    let path: &FilePath = &folder.path().join("test.db");
+    let api = Api::open(Store::open(path).await.unwrap()).await;
+    for (name, tags) in [("one", json!(["lab"])), ("two", json!([]))] {
+        let device = json!({ "hostname": name, "profile": "base", "port": free_port(), "tags": tags, "enabled": false });
+        api.device(device).await;
+    }
+    let slow = json!({ "min_ms": 5, "max_ms": 9 });
+    let fleet = policy(
+        &api,
+        json!({ "name": "all", "fleet": true, "faults": { "delay": slow, "drop_rate": 0.5 } }),
+    );
+    assert_eq!(fleet.await["reaches"], 2);
+    let tag = json!({ "name": "lab only", "tags": ["lab"], "faults": { "drop_rate": 0.1 } });
+    assert_eq!(policy(&api, tag.clone()).await["reaches"], 1);
+
+    let one = api.get("/devices/1").await;
+    assert_eq!(
+        one["faults"]["faults"],
+        json!({ "delay": slow, "drop_rate": 0.1 })
+    );
+    assert_eq!(
+        one["faults"]["from"],
+        json!({ "delay": "all", "drop_rate": "lab only" })
+    );
+    assert_eq!(one["has_faults"], true);
+
+    // Tags and memberships count from the moment they change.
+    api.call("PATCH", "/devices/2", json!({ "tags": ["lab"] }))
+        .await;
+    let two = api.get("/devices/2").await;
+    assert_eq!(two["faults"]["from"]["drop_rate"], "lab only");
+    let exempt = json!({ "name": "none", "faults": {
+        "drop_rate": 0.0, "delay": { "min_ms": 0, "max_ms": 0 } } });
+    assert_eq!(policy(&api, exempt).await["reaches"], 0);
+    let members = "/faults/policies/none/devices";
+    let (status, answer) = api.call("PATCH", members, json!({ "add": [2] })).await;
+    assert_eq!((status, &answer["devices"]), (200, &json!([2])), "{answer}");
+    assert_eq!(api.get("/devices/2").await["has_faults"], false);
+
+    // Everything is still there after a restart.
+    let before = api.get("/faults/policies").await;
+    assert_eq!(before.as_array().unwrap().len(), 3);
+    drop(api);
+    let api = Api::open(Store::open(path).await.unwrap()).await;
+    assert_eq!(api.get("/faults/policies").await, before);
+    assert_eq!(api.get("/devices/1").await["faults"], one["faults"]);
+    api.call("DELETE", "/devices/2", Value::Null).await;
+    let left = api.get("/faults/policies/none").await;
+    assert_eq!(left["devices"], json!([]), "a deleted device is forgotten");
+
+    let mut other = tag.clone();
+    other["name"] = json!("other");
+    for (method, path, body, status, message) in [
+        ("POST", "", tag.clone(), 409, "already"),
+        ("PUT", "/lab%20only", other.clone(), 422, "renamed"),
+        ("PUT", "/other", other, 404, "no fault policy"),
+        (
+            "POST",
+            "",
+            json!({ "name": "x", "faults": {} }),
+            422,
+            "at least one",
+        ),
+        (
+            "POST",
+            "",
+            json!({ "name": "x", "faults": { "hang_rate": 2 } }),
+            422,
+            "hang_rate",
+        ),
+        (
+            "POST",
+            "",
+            json!({ "name": "x", "faults": { "hang": 1 } }),
+            422,
+            "hang",
+        ),
+        (
+            "PATCH",
+            "/all/devices",
+            json!({ "add": [9] }),
+            422,
+            "device ID 9",
+        ),
+        ("DELETE", "/other", Value::Null, 404, "no fault policy"),
+    ] {
+        let path = format!("/faults/policies{path}");
+        let (actual, answer) = api.call(method, &path, body).await;
+        assert_eq!(actual, status, "{method} {path}: {answer}");
+        assert!(error(&answer).contains(message), "{answer}");
+    }
+    let (status, _) = api
+        .call("DELETE", "/faults/policies/all", Value::Null)
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(
+        api.get("/devices/1").await["faults"]["from"],
+        json!({ "drop_rate": "lab only" })
+    );
+}
+
+#[tokio::test]
+async fn a_device_that_refuses_everything_closes_its_port() {
+    let api = Api::new().await;
+    let ports = [free_port(), free_port()];
+    for (name, port) in ["one", "two"].iter().zip(ports) {
+        api.device(json!({ "hostname": name, "profile": "base", "port": port }))
+            .await;
+    }
+    let refuse = json!({ "name": "down", "devices": [1], "faults": { "refuse_rate": 1.0 } });
+    policy(&api, refuse.clone()).await;
+    assert!(!listens(ports[0]).await && listens(ports[1]).await);
+    assert_eq!(api.get("/devices/1").await["enabled"], true);
+
+    // Another change to the device must not open it.
+    api.call("PATCH", "/devices/1", json!({ "hostname": "uno" }))
+        .await;
+    assert!(!listens(ports[0]).await);
+
+    // Another program took the port, so the device cannot come back.
+    let blocker = std::net::TcpListener::bind(("127.0.0.1", ports[0])).unwrap();
+    let mut off = refuse;
+    off["enabled"] = json!(false);
+    let (status, _) = api.call("PUT", "/faults/policies/down", off.clone()).await;
+    assert_eq!(status, 409);
+    assert_eq!(api.get("/faults/policies/down").await["enabled"], true);
+    drop(blocker);
+    let (status, answer) = api.call("PUT", "/faults/policies/down", off).await;
+    assert_eq!((status, &answer["reaches"]), (200, &json!(0)), "{answer}");
+    assert!(listens(ports[0]).await);
+}
+
+/// Linux treats all of 127.0.0.0/8 as its own, so this needs no setup.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn devices_have_their_own_addresses_in_ip_mode() {
+    let folder = tempfile::tempdir().unwrap();
+    let path: &FilePath = &folder.path().join("test.db");
+    let port_mode = Api::open(Store::open(path).await.unwrap()).await;
+    port_mode
+        .device(json!({ "hostname": "old", "profile": "base", "port": free_port() }))
+        .await;
+    drop(port_mode);
+
+    let port = free_port();
+    let addressing = |network: &str| Addressing::Ip {
+        network: network.parse().unwrap(),
+        port,
+    };
+    let answers = async |address: &str| {
+        let mut stream = TcpStream::connect((address, port)).await.unwrap();
+        let mut start = [0; 4];
+        let read = tokio::io::AsyncReadExt::read_exact(&mut stream, &mut start).await;
+        read.is_ok() && start == *b"SSH-"
+    };
+    let network = addressing("127.50.0.0/29");
+    let api = Api::open_with(Store::open(path).await.unwrap(), network).await;
+    assert_eq!(
+        api.get("/addressing").await,
+        json!({ "mode": "ip", "network": "127.50.0.0/29", "port": port })
+    );
+    let old = api.get("/devices/1").await;
+    assert_eq!(
+        (&old["address"], &old["port"]),
+        (&json!("127.50.0.1"), &json!(port))
+    );
+    let device = json!({ "hostname": "b", "profile": "base", "address": "127.50.0.3" });
+    api.device(device).await;
+    let bulk = json!({ "count": 2, "hostname": "c{n}", "profiles": { "base": 1 } });
+    let (_, created) = api.call("POST", "/devices/bulk", bulk.clone()).await;
+    assert_eq!(created["first_address"], "127.50.0.2");
+    assert_eq!(
+        created["last_address"], "127.50.0.4",
+        "around the one in use"
+    );
+    assert!(answers("127.50.0.1").await && answers("127.50.0.3").await);
+    assert!(!answers("127.50.0.6").await, "no device has this address");
+
+    let (status, _) = api
+        .call("PATCH", "/devices/2", json!({ "address": "127.50.0.6" }))
+        .await;
+    assert_eq!(status, 200);
+    assert!(!answers("127.50.0.3").await && answers("127.50.0.6").await);
+    api.call("PATCH", "/devices/2", json!({ "enabled": false }))
+        .await;
+    assert!(!answers("127.50.0.6").await);
+    assert_eq!(api.get("/devices/ids?search=0.6").await, json!([2]));
+    let csv = api.get("/devices/export?format=csv&search=0.1").await;
+    assert!(
+        csv.as_str()
+            .unwrap()
+            .contains(&format!("1,old,127.50.0.1,{port},"))
+    );
+
+    for (address, status, message) in [
+        ("127.50.0.1", 409, "belongs to device \"old\""),
+        ("127.50.0.7", 422, "not a device address"),
+        ("127.51.0.1", 422, "not a device address"),
+    ] {
+        let device = json!({ "hostname": "x", "profile": "base", "address": address });
+        let (actual, answer) = api.call("POST", "/devices", device).await;
+        assert_eq!(actual, status, "{answer}");
+        assert!(error(&answer).contains(message), "{answer}");
+    }
+    let mut bulk = bulk;
+    bulk["count"] = json!(3);
+    let (status, answer) = api.call("POST", "/devices/bulk", bulk).await;
+    assert_eq!(status, 409, "only two are left");
+    assert!(error(&answer).contains("no free addresses"), "{answer}");
+    drop(api);
+
+    // A new network in the configuration file gives everybody a new address.
+    let port = free_port();
+    let network = Addressing::Ip {
+        network: "127.60.0.0/24".parse().unwrap(),
+        port,
+    };
+    let api = Api::open_with(Store::open(path).await.unwrap(), network).await;
+    assert_eq!(api.get("/devices/2").await["address"], "127.60.0.2");
 }

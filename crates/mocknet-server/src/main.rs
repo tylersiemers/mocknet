@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use mocknet_api::{Activity, ApiState, FileLimit, Fleet, Live, Store};
+use mocknet_api::{Activity, Addressing, ApiState, FileLimit, Fleet, Live, Setup, Store};
 use mocknet_ssh::{Observer, Options, Server};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
@@ -40,6 +40,7 @@ async fn main() -> ExitCode {
 
 async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
     let config = Config::load(&path)?;
+    let addressing = config.addressing()?;
     let file_limit =
         FileLimit::raise().map_err(|e| format!("cannot read or raise the open file limit: {e}"))?;
     // First, so that no device can take its port.
@@ -50,7 +51,6 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
     let mut store = Store::open(&config.database).await?;
     let stored = store.load().await?;
     let new = stored.is_none();
-    let address = config.advertised();
     let contents = match stored {
         Some(contents) => {
             if !config.devices.is_empty() || !config.bulk.is_empty() {
@@ -62,7 +62,12 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
             }
             contents
         }
-        None => Fleet::plan(config.read_profiles()?, config.devices, config.bulk)?,
+        None => Fleet::plan(
+            config.read_profiles()?,
+            config.devices,
+            config.bulk,
+            config.fault_policies,
+        )?,
     };
 
     let activity = Arc::new(Activity::default());
@@ -70,8 +75,18 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
         max_concurrent_handshakes: config.max_concurrent_handshakes,
     };
     let observer = Arc::clone(&activity) as Arc<dyn Observer>;
-    let server = Server::new(config.seed, config.listen, options, observer);
-    let fleet = Fleet::start(config.seed, server, file_limit, store, contents, new).await?;
+    let seed = config.seed;
+    let server = match addressing {
+        Addressing::Port { .. } => Server::with_ports(seed, options, observer),
+        Addressing::Ip { port, .. } => Server::with_addresses(seed, port, options, observer)?,
+    };
+    let setup = Setup {
+        seed,
+        addressing,
+        server,
+        file_limit,
+    };
+    let fleet = Fleet::start(setup, store, contents, new).await?;
     let devices = fleet.devices().len();
     if !config.api.ip().is_loopback() {
         warn!(
@@ -84,16 +99,30 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
         fleet,
         activity,
         live,
-        address,
     };
     let api = mocknet_api::router(state, &config.web);
     info!(devices, "ready: open http://{}", config.api);
     tokio::select! {
         result = axum::serve(api_listener, api) => result?,
-        result = tokio::signal::ctrl_c() => {
+        result = asked_to_stop() => {
             result?;
             info!("shutting down");
         }
     }
     Ok(())
+}
+
+/// Waits for Ctrl-C, or for SIGTERM, which `docker stop` and systemd send.
+async fn asked_to_stop() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }
