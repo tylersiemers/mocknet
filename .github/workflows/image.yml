@@ -32,7 +32,8 @@ jobs:
           load: true
           tags: ${{ env.IMAGE }}
           cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+          # Only main saves layers. Pull requests can use them but not change them.
+          cache-to: ${{ github.event_name == 'push' && format('type=gha,scope={0},mode=max', matrix.arch) || '' }}
       - run: docker/smoke-test.sh
       # Everything from here on publishes.
       - if: github.event_name == 'push'
