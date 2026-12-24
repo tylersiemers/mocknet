@@ -8,8 +8,9 @@ api: 0.0.0.0:8080
 advertise: 127.0.0.1
 database: /data/mocknet.db
 web: /usr/share/mocknet/web
-# Everything below only fills a new database.
+# Updated in the database at each start, see docs/profiles.md.
 profiles: /usr/share/mocknet/profiles
+# Everything below only fills a new database.
 bulk:
   - count: 10
     first_port: 20000

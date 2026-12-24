@@ -74,8 +74,6 @@ Ansible also has to know the platform. It comes from `ansible_network_os` in the
 
 Devices with this setting also get `ansible_connection: ansible.netcommon.network_cli`. For your own profile, name the platform whose Ansible plugin should talk to it.
 
-A database that was filled before this setting existed does not have it. Add it to those profiles with `PUT /profiles/{name}`, or delete the database to start over.
-
 ## Profiles
 
 | Request | Purpose |
@@ -84,6 +82,8 @@ A database that was filled before this setting existed does not have it. Add it 
 | `POST /profiles` | Create or import |
 | `GET`, `PUT`, `DELETE /profiles/{name}` | Read, replace or delete one |
 | `GET /profiles/{name}/yaml` | Export |
+| `GET /built-in-profiles` | List the profiles that come with this version of MockNet, and whether the stored ones are `unchanged`, `edited`, `replaced` by your own or `missing` |
+| `POST /built-in-profiles/{name}/restore` | Drop all changes to a built-in profile, or bring a deleted one back |
 | `POST /profiles/preview` | Check an unsaved profile and show what a device of it would answer |
 
 `POST` and `PUT` take JSON or, with `content-type: application/yaml`, a profile as described in [profiles.md](profiles.md). YAML keeps its comments. A change is refused if it would break a device or a child profile.
@@ -91,6 +91,8 @@ A database that was filled before this setting existed does not have it. Add it 
 ```sh
 curl -X POST $API/profiles -H 'content-type: application/yaml' --data-binary @my-vendor.yaml
 ```
+
+[Updates of MockNet](profiles.md#built-in-profiles-and-updates) also update the built-in profiles and keep your changes. `origin` in the list tells `built_in`, `edited` and `own` profiles apart.
 
 ## Faults
 

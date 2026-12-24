@@ -4,9 +4,11 @@ seed: 1
 # unless you change this. The API has no login.
 listen: 127.0.0.1
 api: 127.0.0.1:8080
-# Everything below only fills a new database, which is mocknet.db next to this
-# file. After that, change profiles and devices in the web UI or through the API.
+# The built-in profiles. Each start updates them in the database and keeps what
+# you changed there.
 profiles: profiles
+# Everything below only fills a new database, which is mocknet.db next to this
+# file. After that, change devices in the web UI or through the API.
 devices:
   - id: 1
     hostname: sw-lab-00001

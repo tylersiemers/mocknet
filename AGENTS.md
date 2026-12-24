@@ -34,6 +34,8 @@ Both do the same. The MCP tools are named after the API's operation IDs. Prefer 
 2. For one device, use `add_command`. For a vendor, get the YAML with `export_profile`, add the command, and send all of it back with `replace_profile`.
 3. Check with `preview_device`, then remove the entry with `clear_unmatched_commands`.
 
+**Undo changes to a built-in profile.** `list_profiles` shows them with the origin `edited`. `restore_built_in_profile` drops all of the user's changes to one, so ask first. Updates of MockNet keep these changes.
+
 **Add a vendor.** Start from `export_profile` of a similar one. Try the draft with `preview_profile`, which saves nothing, then `create_profile`. The format is in [docs/profiles.md](docs/profiles.md). A new vendor never needs a Rust change.
 
 **Make devices misbehave.** `create_fault_policy`, for example with `{"name": "slow lab", "tags": ["lab"], "faults": {"delay": {"min_ms": 200, "max_ms": 2000}}}`. `restart_faults` repeats the same random faults for a second run. Delete the policy afterwards. See [docs/faults.md](docs/faults.md).

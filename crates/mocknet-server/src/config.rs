@@ -1,5 +1,6 @@
 //! The `mocknet.yaml` file: how to serve, and what a new database starts with.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -61,8 +62,10 @@ pub struct Config {
     #[serde(default = "default_handshakes")]
     pub max_concurrent_handshakes: usize,
 
-    // The rest only fills a new database.
+    /// The built-in profiles. They are compared with the database at each start.
     pub profiles: PathBuf,
+
+    // The rest only fills a new database.
     #[serde(default)]
     pub devices: Vec<NewDevice>,
     #[serde(default)]
@@ -143,13 +146,20 @@ impl Config {
             path: self.profiles.clone(),
             source,
         };
+        let mut names = HashSet::new();
         let mut profiles = Vec::new();
         for entry in std::fs::read_dir(&self.profiles).map_err(read_error)? {
             let path = entry.map_err(read_error)?.path();
             if path.extension().is_some_and(|ending| ending == "yaml") {
                 let yaml = read(&path)?;
-                let source = ProfileSource::from_yaml(&yaml)
-                    .map_err(|source| ConfigError::ProfileFile { path, source })?;
+                let source = ProfileSource::from_yaml(&yaml).and_then(|source| {
+                    let name = source.name().to_owned();
+                    match names.insert(name.clone()) {
+                        true => Ok(source),
+                        false => Err(ProfileError::DuplicateName(name)),
+                    }
+                });
+                let source = source.map_err(|source| ConfigError::ProfileFile { path, source })?;
                 profiles.push((source, yaml));
             }
         }

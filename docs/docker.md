@@ -20,7 +20,7 @@ MOCKNET_PORTS=20000-20999 docker compose up
 
 Docker needs time and memory for each published port. For thousands of devices, use IP mode or, on Linux, run MockNet with `network_mode: host`, which needs no published ports.
 
-**Your data:** profiles and devices are in the volume `data` and survive an update. `docker compose down -v` deletes them.
+**Your data:** profiles and devices are in the volume `data` and survive an update, which [also updates the built-in profiles](profiles.md#built-in-profiles-and-updates). `docker compose down -v` deletes them.
 
 **Your configuration:** mount it over the one [in the image](../docker/mocknet.yaml), in `compose.yaml` under `volumes`:
 

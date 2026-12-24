@@ -91,6 +91,12 @@ async fn every_api_operation_is_a_tool_that_works() {
         ),
         ("list_profiles", json!({}), "\"child\""),
         ("delete_profile", json!({ "name": "draft" }), "Done."),
+        ("list_built_in_profiles", json!({}), "\"unchanged\""),
+        (
+            "restore_built_in_profile",
+            json!({ "name": "base" }),
+            "\"built_in\"",
+        ),
         (
             "create_device",
             json!({ "hostname": "one", "profile": "base", "port": free_port(), "tags": ["b&c"] }),
@@ -254,6 +260,7 @@ async fn tools_describe_their_arguments_and_effects() {
         ("create_devices", false, false),
         ("delete_devices", false, true),
         ("replace_profile", false, true),
+        ("restore_built_in_profile", false, true),
     ] {
         let hints = &tool(name)["annotations"];
         assert_eq!(hints["readOnlyHint"], read_only, "{name}");

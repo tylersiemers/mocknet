@@ -12,7 +12,9 @@ import {
   deleteProfile,
   devicePage,
   fetchYaml,
+  restoreProfile,
   saveProfile,
+  useBuiltInProfiles,
   useChange,
   useProfileChain,
   useProfiles,
@@ -114,9 +116,10 @@ function Loaded({ name, stored }: { name: string; stored: string }) {
   const [tab, setTab] = useState<Tab>("Commands");
   const [selected, setSelected] = useState(0);
   const [line, setLine] = useState("show version");
-  const [open, setOpen] = useState<"delete" | "discard" | "conflict">();
+  const [open, setOpen] = useState<"delete" | "discard" | "conflict" | "restore">();
   const [saved, setSaved] = useState(false);
   const summary = useProfiles().data?.find((profile) => profile.name === name);
+  const builtIn = useBuiltInProfiles().data?.find((profile) => profile.name === name);
   const save = useChange((yaml: string) => saveProfile(name, yaml));
 
   const parsed = parse(yaml);
@@ -209,6 +212,9 @@ function Loaded({ name, stored }: { name: string; stored: string }) {
         >
           Export YAML
         </a>
+        {builtIn && (builtIn.state !== "unchanged" || builtIn.update_skipped) && (
+          <Button onClick={() => setOpen("restore")}>Restore built-in</Button>
+        )}
         <Button look="danger" onClick={() => setOpen("delete")}>
           Delete
         </Button>
@@ -220,6 +226,13 @@ function Loaded({ name, stored }: { name: string; stored: string }) {
         </Button>
       </PageHeader>
       <Failure error={save.error} />
+      {builtIn?.update_skipped && (
+        <Notice tone="accent">
+          This version of MockNet has an update for this profile, but it does not
+          fit your devices, your other profiles or your changes. MockNet tries
+          again at the next start, and its log says what is in the way.
+        </Notice>
+      )}
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(24rem,34%)]">
         <div className="min-w-0 rounded-lg border border-line bg-surface">
           <div role="tablist" className="flex gap-1 border-b border-line px-3">
@@ -273,6 +286,25 @@ function Loaded({ name, stored }: { name: string; stored: string }) {
           This profile was changed somewhere else since you started editing.
           Saving replaces that change with your version. To keep it, cancel and
           copy your edits from the YAML tab before you discard them.
+        </Confirm>
+      )}
+      {open === "restore" && (
+        <Confirm
+          title={`Restore the built-in ${name}?`}
+          action="Restore"
+          onConfirm={async () => {
+            await restoreProfile(name);
+            setDraft(name, undefined);
+            save.reset();
+            setSaved(false);
+            await client.invalidateQueries({ queryKey: ["profiles"] });
+          }}
+          onClose={close}
+        >
+          {builtIn?.state === "replaced"
+            ? "The profile that comes with MockNet takes the place of yours."
+            : "The profile becomes the one that comes with this version of MockNet, without your changes."}{" "}
+          This cannot be undone. Export it first if you may need it again.
         </Confirm>
       )}
       {open === "delete" && (
