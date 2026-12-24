@@ -27,10 +27,12 @@ def port_range(count):
 
 def write_config(folder, count, first_port, handshakes=256):
     config = folder / "mocknet.yaml"
+    [api] = free_ports(1)
     config.write_text(
         f"""
 seed: 1
 profiles: {ROOT / "profiles"}
+api: 127.0.0.1:{api}
 max_concurrent_handshakes: {handshakes}
 bulk:
   - count: {count}

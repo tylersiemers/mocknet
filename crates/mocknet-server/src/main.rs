@@ -1,18 +1,19 @@
 //! The MockNet server.
 
 mod config;
-mod descriptors;
 
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use mocknet_ssh::{Options, PortMap, Server};
-use tracing::{debug, error, info};
+use mocknet_api::{Activity, ApiState, FileLimit, Fleet, Live, Store};
+use mocknet_ssh::{Observer, Options, Server};
+use tokio::net::TcpListener;
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use config::Fleet;
+use config::Config;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -38,39 +39,56 @@ async fn main() -> ExitCode {
 }
 
 async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
-    let Fleet {
-        seed,
-        max_concurrent_handshakes,
-        devices,
-    } = Fleet::load(&path)?;
-    descriptors::prepare(devices.len())?;
-    let locator = PortMap::new(
-        devices
-            .iter()
-            .map(|(address, device)| (address.port(), Arc::clone(device))),
-    );
-    let server = Server::bind(
-        seed,
-        devices.iter().map(|(address, _)| *address),
-        devices.iter().map(|(_, device)| device.as_ref()),
-        locator,
-        Options {
-            max_concurrent_handshakes,
-        },
-    )
-    .await?;
-    for (address, device) in &devices {
-        debug!(device = device.hostname(), %address, "listening");
+    let config = Config::load(&path)?;
+    let file_limit =
+        FileLimit::raise().map_err(|e| format!("cannot read or raise the open file limit: {e}"))?;
+    // First, so that no device can take its port.
+    let api_listener = TcpListener::bind(config.api)
+        .await
+        .map_err(|e| format!("the API cannot listen on {}: {e}", config.api))?;
+
+    let mut store = Store::open(&config.database).await?;
+    let stored = store.load().await?;
+    let new = stored.is_none();
+    let address = config.advertised();
+    let contents = match stored {
+        Some(contents) => {
+            if !config.devices.is_empty() || !config.bulk.is_empty() {
+                info!(
+                    "devices and profiles come from {}; those in {} only fill a new database",
+                    config.database.display(),
+                    path.display()
+                );
+            }
+            contents
+        }
+        None => Fleet::plan(config.read_profiles()?, config.devices, config.bulk)?,
+    };
+
+    let activity = Arc::new(Activity::default());
+    let options = Options {
+        max_concurrent_handshakes: config.max_concurrent_handshakes,
+    };
+    let observer = Arc::clone(&activity) as Arc<dyn Observer>;
+    let server = Server::new(config.seed, config.listen, options, observer);
+    let fleet = Fleet::start(config.seed, server, file_limit, store, contents, new).await?;
+    let devices = fleet.devices().len();
+    if !config.api.ip().is_loopback() {
+        warn!(
+            "the API has no login, and other computers can reach it at {}",
+            config.api
+        );
     }
-    let ports = || devices.iter().map(|(address, _)| address.port());
-    info!(
-        devices = devices.len(),
-        first_port = ports().min(),
-        last_port = ports().max(),
-        "ready"
-    );
+    let live = Live::start(Arc::clone(&fleet), Arc::clone(&activity));
+    let api = mocknet_api::router(ApiState {
+        fleet,
+        activity,
+        live,
+        address,
+    });
+    info!(devices, api = %format_args!("http://{}", config.api), "ready");
     tokio::select! {
-        () = server.run() => {}
+        result = axum::serve(api_listener, api) => result?,
         result = tokio::signal::ctrl_c() => {
             result?;
             info!("shutting down");

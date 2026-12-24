@@ -1,6 +1,7 @@
 //! Load-test client: opens many SSH sessions to a MockNet server and measures
 //! logins, memory use and response times.
 
+mod api;
 mod client;
 mod server;
 mod stats;
@@ -34,6 +35,11 @@ struct Args {
     /// Process to read memory use from when the server is already running.
     #[arg(long, conflicts_with = "server")]
     pid: Option<u32>,
+
+    /// Address of the server's API. The devices are then created through it
+    /// instead of being expected to exist, and the time this takes is measured.
+    #[arg(long, value_name = "API")]
+    create: Option<SocketAddr>,
 
     #[arg(long, default_value = "127.0.0.1")]
     host: IpAddr,
@@ -144,9 +150,26 @@ async fn run(args: Args) -> Result<bool, Box<dyn Error>> {
     if let (Some(program), Some(file)) = (&args.server, &args.config) {
         let start = Instant::now();
         let server = running.insert(Running::start(program, file)?);
-        wait_until_ready(&args, &config, server).await?;
+        if let Some(api) = args.create {
+            wait_for_api(&args, api, server).await?;
+        } else {
+            wait_until_ready(&args, &config, server).await?;
+            println!(
+                "startup: {:.2?} until the last device let us log in",
+                start.elapsed()
+            );
+        }
+    }
+    if let Some(api) = args.create {
+        let start = Instant::now();
+        let (username, password) = (&args.username, &args.password);
+        api::create_devices(api, args.devices, args.first_port, username, password).await?;
+        let created = start.elapsed();
+        let last = args.address(usize::from(args.devices) - 1);
+        Client::connect(Arc::clone(&config), last, &args.login()).await?;
         println!(
-            "startup: {:.2?} until the last device let us log in",
+            "creating {} devices through the API: {created:.2?}, {:.2?} until the last let us log in",
+            args.devices,
             start.elapsed()
         );
     }
@@ -171,6 +194,24 @@ async fn run(args: Args) -> Result<bool, Box<dyn Error>> {
     println!("failures: {}", failures.count());
     failures.print();
     Ok(failures.count() == 0)
+}
+
+async fn wait_for_api(
+    args: &Args,
+    api: SocketAddr,
+    server: &mut Running,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + Duration::from_secs(args.timeout);
+    while let Err(e) = tokio::net::TcpStream::connect(api).await {
+        if server.has_exited() {
+            return Err("the server exited during startup".into());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the API did not get ready: {e}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Ok(())
 }
 
 async fn wait_until_ready(

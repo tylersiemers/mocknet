@@ -5,7 +5,7 @@ use std::sync::Arc;
 use minijinja::Value;
 
 use crate::commands::Resolved;
-use crate::device::Device;
+use crate::device::{Device, LiveDevice};
 use crate::filter;
 use crate::matcher::{Accept, Lookup, normalize};
 use crate::profile::Action;
@@ -51,7 +51,7 @@ pub struct Reply {
 /// The command-line state of one login.
 #[derive(Debug)]
 pub struct Session {
-    device: Arc<Device>,
+    device: Arc<LiveDevice>,
     username: String,
     mode: String,
     /// Rows of the client's screen, or `None` while output is not paged.
@@ -60,8 +60,8 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(device: Arc<Device>, username: &str) -> Self {
-        let mode = device.profile().initial_mode().to_owned();
+    pub fn new(device: Arc<LiveDevice>, username: &str) -> Self {
+        let mode = device.get().profile().initial_mode().to_owned();
         let printable = username.chars().filter(|c| !c.is_control());
         Self {
             device,
@@ -72,15 +72,37 @@ impl Session {
         }
     }
 
-    pub fn device(&self) -> &Device {
-        &self.device
+    /// The device as it is now. An edit may have removed the session's mode, in
+    /// which case it starts over in the initial one.
+    fn current(&mut self) -> Arc<Device> {
+        let device = self.device.get();
+        if !device.profile().has_mode(&self.mode) {
+            self.mode = device.profile().initial_mode().to_owned();
+        }
+        if device.profile().paging().is_none() {
+            self.rows = None;
+        }
+        device
+    }
+
+    pub fn mode(&self) -> &str {
+        &self.mode
+    }
+
+    /// Switches to a mode directly. Returns whether the profile has it.
+    pub fn enter_mode(&mut self, mode: &str) -> bool {
+        let known = self.device.get().profile().has_mode(mode);
+        if known {
+            mode.clone_into(&mut self.mode);
+        }
+        known
     }
 
     /// Turns paging on for a client with a terminal. Clients that do not know
     /// their height send 0 and get the profile's default.
     pub fn attach_terminal(&mut self, rows: u32) {
         self.has_terminal = true;
-        self.rows = self.device.profile().paging().map(|paging| {
+        self.rows = self.current().profile().paging().map(|paging| {
             if rows == 0 {
                 paging.default_lines
             } else {
@@ -89,19 +111,22 @@ impl Session {
         });
     }
 
-    pub fn paging_prompt(&self) -> &str {
-        let paging = self.device.profile().paging();
-        paging.map_or("", |paging| &paging.prompt)
+    pub fn paging_prompt(&mut self) -> String {
+        let device = self.current();
+        let paging = device.profile().paging();
+        paging.map_or_else(String::new, |paging| paging.prompt.clone())
     }
 
-    pub fn prompt(&self) -> Result<String, TemplateError> {
-        let profile = self.device.profile();
-        profile.prompt(&self.mode, &self.variables(None))
+    pub fn prompt(&mut self) -> Result<String, TemplateError> {
+        let device = self.current();
+        let variables = self.variables(&device, None);
+        device.profile().prompt(&self.mode, &variables)
     }
 
     /// Resolves one line: the device's commands, its profile, each parent
     /// profile, then built-ins, then the profile's unknown-command error.
     pub fn run(&mut self, line: &str) -> Result<Reply, TemplateError> {
+        let device = self.current();
         let end = (0..=line.len().min(MAX_LINE)).rev();
         let end = end.into_iter().find(|at| line.is_char_boundary(*at));
         let line = &line[..end.unwrap_or(0)];
@@ -110,17 +135,17 @@ impl Session {
             return Ok(self.output(Origin::Empty, String::new()));
         }
         if let Some((base, pipe)) = line.split_once('|')
-            && let Some(keywords) = self.device.profile().pipes()
+            && let Some(keywords) = device.profile().pipes()
         {
             // A command can be defined with its pipe, to mock odd output.
-            if let Some(reply) = self.output_command(&command, Accept::ExactOnly)?.0 {
+            if let Some(reply) = self.output_command(&device, &command, Accept::ExactOnly)?.0 {
                 return Ok(reply);
             }
             let base = normalize(base);
             let Some(stages) = filter::parse(pipe, keywords).filter(|_| !base.is_empty()) else {
-                return self.unknown(&command);
+                return self.unknown(&device, &command);
             };
-            let mut reply = self.dispatch(&base)?;
+            let mut reply = self.dispatch(&device, &base)?;
             if let (Origin::Device | Origin::Profile(_), Step::Output { text, page }) =
                 (&reply.origin, &mut reply.step)
             {
@@ -133,30 +158,31 @@ impl Session {
             }
             return Ok(reply);
         }
-        self.dispatch(&command)
+        self.dispatch(&device, &command)
     }
 
-    fn dispatch(&mut self, command: &str) -> Result<Reply, TemplateError> {
-        let (reply, accept) = self.output_command(command, Accept::Any)?;
+    fn dispatch(&mut self, device: &Device, command: &str) -> Result<Reply, TemplateError> {
+        let (reply, accept) = self.output_command(device, command, Accept::Any)?;
         if let Some(reply) = reply {
             return Ok(reply);
         }
-        if let Some(reply) = self.built_in(command, accept)? {
+        if let Some(reply) = self.built_in(device, command, accept)? {
             return Ok(reply);
         }
-        self.unknown(command)
+        self.unknown(device, command)
     }
 
     /// Looks for a command with mock output. Also returns what later levels may
     /// still match: once an abbreviation is ambiguous, no level may guess.
     fn output_command(
         &self,
+        device: &Device,
         command: &str,
         mut accept: Accept,
     ) -> Result<(Option<Reply>, Accept), TemplateError> {
-        let variables = self.variables(None);
-        let own = self.device.commands().map(|set| (None, set));
-        let layers = self.device.profile().layers().iter();
+        let variables = self.variables(device, None);
+        let own = device.commands().map(|set| (None, set));
+        let layers = device.profile().layers().iter();
         let layers = layers.map(|layer| (Some(&layer.profile), layer.commands.as_ref()));
         for (profile, commands) in own.into_iter().chain(layers) {
             match commands.resolve(command, &self.mode, accept, &variables) {
@@ -171,8 +197,12 @@ impl Session {
         Ok((None, accept))
     }
 
-    fn built_in(&mut self, command: &str, accept: Accept) -> Result<Option<Reply>, TemplateError> {
-        let device = Arc::clone(&self.device);
+    fn built_in(
+        &mut self,
+        device: &Device,
+        command: &str,
+        accept: Accept,
+    ) -> Result<Option<Reply>, TemplateError> {
         let profile = device.profile();
         let text = match profile.actions().find(command, &self.mode, accept) {
             Lookup::Found(Action::Logout, _) => {
@@ -187,7 +217,7 @@ impl Session {
             }
             Lookup::Found(Action::Enter { mode, output }, _) => {
                 let text = match output {
-                    Some(place) => profile.render(place, &self.variables(None))?,
+                    Some(place) => profile.render(place, &self.variables(device, None))?,
                     None => String::new(),
                 };
                 self.mode.clone_from(mode);
@@ -211,9 +241,9 @@ impl Session {
         Ok(Some(self.output(Origin::BuiltIn, text)))
     }
 
-    fn unknown(&self, command: &str) -> Result<Reply, TemplateError> {
-        let profile = self.device.profile();
-        let text = profile.unknown_command(&self.mode, &self.variables(Some(command)))?;
+    fn unknown(&self, device: &Device, command: &str) -> Result<Reply, TemplateError> {
+        let variables = self.variables(device, Some(command));
+        let text = device.profile().unknown_command(&self.mode, &variables)?;
         Ok(self.output(Origin::Unknown, text))
     }
 
@@ -227,10 +257,10 @@ impl Session {
         }
     }
 
-    fn variables(&self, command: Option<&str>) -> [Value; 3] {
+    fn variables(&self, device: &Device, command: Option<&str>) -> [Value; 3] {
         let mut own = vec![("username", self.username.as_str())];
         own.extend(command.map(|command| ("command", command)));
-        let [device, fixed] = self.device.variables();
+        let [device, fixed] = device.variables();
         [Value::from_pairs(own), device, fixed]
     }
 }
@@ -240,7 +270,7 @@ mod tests {
     use super::*;
     use crate::commands::CommandSource;
     use crate::device::{Credentials, DeviceSpec};
-    use crate::profile::{ProfileSource, compile_all};
+    use crate::profile::{Profile, ProfileSource, compile_all};
 
     const BASE: &str = r#"
 name: base
@@ -315,7 +345,7 @@ commands:
                 .collect(),
         };
         let device = Device::new(1, spec, Arc::clone(&profiles["child"])).unwrap();
-        Session::new(Arc::new(device), "ty\n")
+        Session::new(Arc::new(LiveDevice::new(Arc::new(device))), "ty\n")
     }
 
     fn session() -> Session {
@@ -480,6 +510,43 @@ commands:
         page(&mut s, "term len 10");
         assert_eq!(page(&mut s, "show clock"), Some(9));
         assert_eq!(run(&mut s, "terminal length x").0, Origin::Unknown);
+    }
+
+    #[test]
+    fn edits_reach_an_open_session_at_its_next_command() {
+        let mut s = session();
+        s.attach_terminal(24);
+        run(&mut s, "enable");
+        run(&mut s, "configure terminal");
+
+        let edited = session_with(1, &[("show clock", "midnight")]).device.get();
+        s.device.set(edited);
+        assert_eq!(s.prompt().unwrap(), "dev-1(config)#", "keeps its mode");
+        assert_eq!(run(&mut s, "show clock").1, "midnight\n");
+
+        let other = Profile::from_yaml(
+            "{ name: x, vendor: X, os: X, initial_mode: only, modes: { only: { prompt: '>' } }, unknown_command: what }",
+        );
+        let spec = DeviceSpec {
+            id: 1,
+            hostname: "x".into(),
+            credentials: Credentials::AcceptAny,
+            variables: Default::default(),
+            commands: Vec::new(),
+        };
+        let device = Device::new(1, spec, Arc::new(other.unwrap())).unwrap();
+        s.device.set(Arc::new(device));
+        assert_eq!(page(&mut s, "show clock"), None, "no longer paged");
+        assert_eq!(s.prompt().unwrap(), ">", "its mode is gone");
+    }
+
+    #[test]
+    fn a_mode_can_be_entered_directly() {
+        let mut s = session();
+        assert!(!s.enter_mode("missing"));
+        assert!(s.enter_mode("config"));
+        assert_eq!(s.mode(), "config");
+        assert_eq!(s.prompt().unwrap(), "dev-1(config)#");
     }
 
     #[test]

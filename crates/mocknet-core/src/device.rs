@@ -1,7 +1,7 @@
 //! Devices: a shared profile plus each device's own differences.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use minijinja::Value;
 
@@ -159,6 +159,18 @@ impl Device {
             .map(|value| value.to_string())
     }
 
+    /// Every variable a template would see, except `username` and `command`.
+    pub fn all_variables(&self) -> BTreeMap<String, String> {
+        let mut all = self.profile.fixed().clone();
+        if let Ok(names) = self.variables.try_iter() {
+            all.extend(names.filter_map(|name| {
+                let value = self.variables.get_item(&name).ok()?;
+                Some((name.to_string(), value.to_string()))
+            }));
+        }
+        all
+    }
+
     /// Text to show before login, if the profile has any.
     pub fn login_banner(&self) -> Option<Result<String, TemplateError>> {
         let banner = self.profile.login_banner(&self.variables())?;
@@ -172,6 +184,25 @@ impl Device {
     /// Variable maps for rendering; earlier ones win.
     pub(crate) fn variables(&self) -> [Value; 2] {
         [self.variables.clone(), self.profile.fixed_values().clone()]
+    }
+}
+
+/// A device whose settings can be replaced while sessions are open. Each new
+/// command uses the settings of that moment.
+#[derive(Debug)]
+pub struct LiveDevice(RwLock<Arc<Device>>);
+
+impl LiveDevice {
+    pub fn new(device: Arc<Device>) -> Self {
+        Self(RwLock::new(device))
+    }
+
+    pub fn get(&self) -> Arc<Device> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn set(&self, device: Arc<Device>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = device;
     }
 }
 
@@ -232,6 +263,19 @@ commands: [{ match: show slots, output: "{{ 12 // (slots | int) }}" }]
             device(&[("slots", "many")], &[]).is_err(),
             "breaks a profile command"
         );
+    }
+
+    #[test]
+    fn all_variables_include_shared_and_own_ones() {
+        let device = device(&[("extra", "x")], &[]).unwrap();
+        let expected = [
+            ("device_id", "1"),
+            ("extra", "x"),
+            ("hostname", "one"),
+            ("slots", "4"),
+        ];
+        let expected = expected.map(|(name, value)| (name.into(), value.into()));
+        assert_eq!(device.all_variables(), BTreeMap::from(expected));
     }
 
     #[test]

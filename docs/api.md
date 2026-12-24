@@ -1,0 +1,76 @@
+# API
+
+The API is at `http://127.0.0.1:8080/api/v1` and speaks JSON. `/api/v1/openapi.json` describes every request and answer in OpenAPI format. An error is `{"error": "what went wrong"}`.
+
+A change is checked in full, then stored, then applied. If any part of it is not possible, nothing changes. Open SSH sessions stay connected and use the new settings from their next command on. Only disabling or deleting a device drops its sessions.
+
+## Devices
+
+| Request | Purpose |
+|---|---|
+| `GET /devices` | List, with `search`, `profile`, `tag`, `enabled`, `sort`, `descending`, `offset` and `limit` |
+| `POST /devices` | Create one |
+| `POST /devices/bulk` | Create many |
+| `DELETE /devices` | Delete all that match `search`, `profile`, `tag` or `enabled` |
+| `GET`, `PATCH`, `DELETE /devices/{id}` | Read, change or delete one |
+| `GET`, `PUT`, `POST /devices/{id}/commands` | Read, replace or add custom commands |
+| `POST /devices/{id}/preview` | Show what the device would answer |
+| `GET /devices/export` | Export as `format=csv`, `json` or `ansible`, with the same filters as the list |
+
+```sh
+API=http://127.0.0.1:8080/api/v1
+JSON='content-type: application/json'
+
+# 1,000 devices on the first free ports from 20000, three Cisco for each Nokia.
+curl -X POST $API/devices/bulk -H "$JSON" -d '{
+  "count": 1000,
+  "profiles": { "cisco-ios": 3, "nokia-sros": 1 },
+  "hostname": "sw-{site}-{n:05}",
+  "placeholders": { "site": ["ams", "fra"] },
+  "tags": ["load-test"],
+  "credentials": { "username": "admin", "password": "mocknet" }
+}'
+
+# A custom command, and what it prints.
+curl -X POST $API/devices/1/commands -H "$JSON" \
+  -d '{ "match": "show clock", "output": "12:00 on {{ hostname }}" }'
+curl -X POST $API/devices/1/preview -H "$JSON" -d '{ "command": "sh clock" }'
+
+# The inventory for the system under test.
+curl -o devices.csv "$API/devices/export?format=csv&enabled=true"
+
+curl -X DELETE "$API/devices?tag=load-test"
+```
+
+- `{n}` in a hostname is the device ID. IDs are never used twice, because serial numbers and host keys derive from them.
+- Without `credentials`, a device accepts any login.
+- The exports also contain the generated values, such as serial numbers, to compare with what the system under test found.
+- The Ansible inventory has a group for each profile and tag, but does not set `ansible_network_os`. Set it for each profile's group.
+
+## Profiles
+
+| Request | Purpose |
+|---|---|
+| `GET /profiles` | List |
+| `POST /profiles` | Create or import |
+| `GET`, `PUT`, `DELETE /profiles/{name}` | Read, replace or delete one |
+| `GET /profiles/{name}/yaml` | Export |
+
+`POST` and `PUT` take JSON or, with `content-type: application/yaml`, a profile as described in [profiles.md](profiles.md). YAML keeps its comments. A change is refused if it would break a device or a child profile.
+
+```sh
+curl -X POST $API/profiles -H 'content-type: application/yaml' --data-binary @my-vendor.yaml
+```
+
+## Live data
+
+| Request | Purpose |
+|---|---|
+| `GET /events` | Server-Sent Events: one `update` per second with metrics and at most 50 session events |
+| `GET /metrics` | The metrics of the latest update |
+| `GET /commands/top` | Most-used commands |
+| `GET`, `DELETE /commands/unmatched` | Commands that got an unknown-command error, or forget them |
+
+`http://127.0.0.1:8080/metrics`, without `/api/v1`, has metrics for Prometheus.
+
+All of this starts from zero when MockNet restarts. A response time runs from reading a command until its answer was handed to the connection. The percentiles are estimates from histogram buckets. Lines that a mode accepts silently, such as configuration commands, do not count as unmatched.

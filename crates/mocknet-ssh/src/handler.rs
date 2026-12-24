@@ -1,9 +1,10 @@
 //! Logins and channel requests for one SSH connection.
 
 use std::borrow::Cow;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use mocknet_core::{Device, Session as CliSession};
+use mocknet_core::Session as CliSession;
 use russh::server::{
     Auth, ChannelOpenHandle, Handler, Msg, PublicKeyOffer, Response, Session, VerifiedPublicKey,
 };
@@ -11,36 +12,68 @@ use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 use tokio::sync::oneshot;
 use tracing::{debug, error, warn};
 
+use crate::endpoint::Endpoint;
+use crate::observer::{Login, Observer};
 use crate::shell;
 
 pub struct Connection {
-    device: Arc<Device>,
+    endpoint: Arc<Endpoint>,
+    observer: Arc<dyn Observer>,
+    client: SocketAddr,
     /// Set once logged in.
-    username: String,
+    username: Option<String>,
     /// Dropped after the key exchange, which tells the server to start another.
     key_exchange: Option<oneshot::Sender<()>>,
 }
 
 impl Connection {
-    pub fn new(device: Arc<Device>, key_exchange: oneshot::Sender<()>) -> Self {
+    pub fn new(
+        endpoint: Arc<Endpoint>,
+        observer: Arc<dyn Observer>,
+        client: SocketAddr,
+        key_exchange: oneshot::Sender<()>,
+    ) -> Self {
         Self {
-            device,
-            username: String::new(),
+            endpoint,
+            observer,
+            client,
+            username: None,
             key_exchange: Some(key_exchange),
         }
     }
 
     /// Logs the attempt, but never the password.
     fn decide(&mut self, user: &str, method: &str, accepted: bool) -> Auth {
-        let device = self.device.hostname();
+        let device = self.endpoint.device();
+        let login = Login {
+            device: &device,
+            username: user,
+            client: self.client,
+        };
+        let device = device.hostname();
         if accepted {
             // Thousands of these arrive at once, and logging is not free.
             debug!(device, user, method, "login accepted");
-            self.username = user.to_owned();
+            if self.username.replace(user.to_owned()).is_none() {
+                self.observer.logged_in(&login);
+            }
             Auth::Accept
         } else {
+            self.observer.login_failed(&login);
             warn!(device, user, method, "login rejected");
             reject()
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(username) = &self.username {
+            self.observer.logged_out(&Login {
+                device: &self.endpoint.device(),
+                username,
+                client: self.client,
+            });
         }
     }
 }
@@ -70,7 +103,7 @@ impl Handler for Connection {
     async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
         // The first login attempt is the first sign that the key exchange is done.
         self.key_exchange = None;
-        Ok(match self.device.login_banner() {
+        Ok(match self.endpoint.device().login_banner() {
             Some(Ok(text)) => Some(shell::with_crlf(&text)),
             Some(Err(e)) => {
                 error!(error = %e, "could not render the login banner");
@@ -81,7 +114,11 @@ impl Handler for Connection {
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        let accepted = self.device.credentials().accepts_password(user, password);
+        let accepted = self
+            .endpoint
+            .device()
+            .credentials()
+            .accepts_password(user, password);
         Ok(self.decide(user, "password", accepted))
     }
 
@@ -100,7 +137,11 @@ impl Handler for Connection {
         };
         let answer = response.next().unwrap_or_default();
         let password = String::from_utf8_lossy(&answer);
-        let accepted = self.device.credentials().accepts_password(user, &password);
+        let accepted = self
+            .endpoint
+            .device()
+            .credentials()
+            .accepts_password(user, &password);
         Ok(self.decide(user, "keyboard-interactive", accepted))
     }
 
@@ -109,7 +150,7 @@ impl Handler for Connection {
         _user: &str,
         _offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
-        Ok(if self.device.credentials().accepts_any_key() {
+        Ok(if self.endpoint.device().credentials().accepts_any_key() {
             Auth::Accept
         } else {
             reject()
@@ -121,7 +162,7 @@ impl Handler for Connection {
         user: &str,
         _key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        let accepted = self.device.credentials().accepts_any_key();
+        let accepted = self.endpoint.device().credentials().accepts_any_key();
         Ok(self.decide(user, "publickey", accepted))
     }
 
@@ -132,8 +173,11 @@ impl Handler for Connection {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
-        let session = CliSession::new(Arc::clone(&self.device), &self.username);
-        tokio::spawn(shell::serve(channel, session));
+        let username = self.username.as_deref().unwrap_or_default();
+        let session = CliSession::new(Arc::clone(self.endpoint.live()), username);
+        let observer = Arc::clone(&self.observer);
+        let endpoint = Arc::clone(&self.endpoint);
+        tokio::spawn(shell::serve(channel, session, endpoint, observer));
         Ok(())
     }
 

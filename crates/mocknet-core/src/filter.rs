@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 
 use regex::{Regex, RegexBuilder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// Limits the memory one client-supplied pattern can use.
 const MAX_REGEX_SIZE: usize = 1 << 20;
 
 /// What a pipe keyword does. Profiles choose the keywords.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Filter {
     /// Keep matching lines.
