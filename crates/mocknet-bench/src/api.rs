@@ -17,13 +17,15 @@ pub enum ApiError {
 pub async fn create_devices(
     api: SocketAddr,
     count: u16,
-    first_port: u16,
+    first_port: Option<u16>,
     username: &str,
     password: &str,
 ) -> Result<(), ApiError> {
+    let first_port = first_port.map(|port| format!(r#""first_port":{port},"#));
+    let first_port = first_port.unwrap_or_default();
     // `{:?}` quotes plain text the way JSON does.
     let body = format!(
-        r#"{{"count":{count},"first_port":{first_port},"hostname":"dev-{{n:05}}",
+        r#"{{"count":{count},{first_port}"hostname":"dev-{{n:05}}",
         "profiles":{{"cisco-ios":6,"nokia-sros":3,"mynewos":1}},
         "credentials":{{"username":{username:?},"password":{password:?}}}}}"#
     );

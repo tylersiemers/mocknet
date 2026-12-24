@@ -1,0 +1,18 @@
+# The configuration inside the Docker image: port mode. To use your own, mount it
+# over /etc/mocknet/mocknet.yaml.
+seed: 1
+# Other computers can reach only what compose.yaml publishes.
+listen: 0.0.0.0
+api: 0.0.0.0:8080
+# What clients on the host connect to.
+advertise: 127.0.0.1
+database: /data/mocknet.db
+web: /usr/share/mocknet/web
+# Everything below only fills a new database.
+profiles: /usr/share/mocknet/profiles
+bulk:
+  - count: 10
+    first_port: 20000
+    hostname: "dev-{n:05}"
+    profiles: { cisco-ios: 3, nokia-sros: 1, mynewos: 1 }
+    credentials: { username: admin, password: mocknet }

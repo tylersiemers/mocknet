@@ -1,0 +1,13 @@
+# Only what the image is built from.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!docker
+!profiles
+!vendor
+!web
+web/.next
+web/node_modules
+web/out
+web/test-results

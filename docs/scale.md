@@ -12,24 +12,33 @@ It starts the server, logs in to every device at once, leaves the sessions idle 
 
 A response time runs from the moment a command is due until the prompt is back. A stall in the server or the client therefore counts in full.
 
+For IP mode, name the first address: `--first-address 10.50.0.1 --first-port 22`.
+
 ## Results
 
-Measured on 2026-12-24 for milestone 4, on a **4-core**, 16 GB Linux virtual machine (Intel Xeon, 2.1 GHz). The targets are defined for 8 cores. The client ran on the same 4 cores, so the server had less than the whole machine.
+Measured on 2026-12-24 for milestone 6, on a **4-core**, 16 GB Linux virtual machine (Intel Xeon, 2.1 GHz). The targets are defined for 8 cores. The client ran on the same 4 cores, so the server had less than the whole machine.
 
-| Target | Goal | Measured |
-|---|---|---|
-| Devices defined and reachable | 10,000 | 10,000 (1) |
-| Concurrent open SSH sessions | 10,000 | 10,000 (1) |
-| Server memory, all sessions idle | under 2 GB | 0.38 GB |
-| Response time, 5,000 active sessions | p99 under 50 ms | p99 2.6 ms, slowest 47.6 ms |
-| Server startup, 10,000 devices | under 5 s | 0.4 s, or 0.7 s when it first fills the database |
-| Creating 10,000 devices through the API | under 10 s | 0.8 s in one bulk request |
+| Target | Goal | IP mode | Port mode |
+|---|---|---|---|
+| Devices defined and reachable | 10,000 | 10,000 | 10,000 (1) |
+| Concurrent open SSH sessions | 10,000 | 10,000 | 9,900 (1) |
+| Server memory, all sessions idle | under 2 GB | 0.40 GB | 0.40 GB |
+| Response time, 5,000 active sessions | p99 under 50 ms | p99 2.6 ms, slowest 7.3 ms | p99 2.7 ms, slowest 8.9 ms |
+| Server startup, 10,000 devices, new database | under 5 s | 0.5 s | 0.7 s |
+| Creating 10,000 devices through the API | under 10 s | 0.6 s | 0.8 s (2) |
 
-(1) Not in the same run. The machine allows 20,000 open files and that limit could not be raised, while 10,000 listeners with 10,000 sessions need slightly more. One run had 10,000 devices and 9,900 sessions, and another, for milestone 3, had 9,900 devices and 10,000 sessions. For milestone 3, the 100 devices that the first run did not log in to were checked separately.
+(1) The machine allows 20,000 open files and that limit could not be raised, while 10,000 listeners with 10,000 sessions need slightly more. The 100 devices without a session in this run were checked separately for milestone 3, where another run had 9,900 devices and 10,000 sessions. IP mode has only one listener, so there both fit in one run.
 
-The memory, response time, startup and creation rows give the worst of three runs with 9,900 sessions on 10,000 devices, at 5,000 commands per second. In all of them every login and command succeeded. Further measurements:
+(2) Measured for milestone 4.
 
-- 9,900 simultaneous logins took 2.5 to 2.7 seconds, 3,700 to 4,000 per second.
+The IP mode column gives the worst of three runs, of which two created the devices through the API and one started with them. The port mode column is a single run. In all of them 5,000 sessions sent one command per second, and every login and command succeeded. Further measurements:
+
+- 10,000 simultaneous logins in IP mode took 2.5 to 2.8 seconds, 3,600 to 4,000 per second.
+- Applying a fault policy to all 10,000 devices took 12 ms. One that closed all 10,000 ports took 170 ms, and opening them again 93 ms.
+- With a fixed delay of 100 ms on every device, 5,000 active sessions had a p99 of 104 ms and a median of 103 ms.
+
+Measured for milestone 4 and not repeated since:
+
 - Changing a profile that 6,000 devices use took 38 to 48 ms while 5,000 sessions sent commands, whose p99 response time stayed at 2.6 ms.
 - Deleting all 10,000 devices took 0.6 seconds.
 
@@ -48,4 +57,4 @@ A connection gives up its place after one second even if its key exchange is not
 
 ## Open files
 
-Every listener and every session takes one file descriptor, so 10,000 devices with one session each need a limit of at least 20,064. MockNet raises its own limit as far as the system allows. If that is not enough, it says at startup what to change. It refuses to start only if the devices could not even listen.
+Every listener and every session takes one file descriptor, so 10,000 devices with one session each need a limit of at least 20,064. In IP mode the devices share one listener, and 10,064 are enough. MockNet raises its own limit as far as the system allows. If that is not enough, it says at startup what to change. It refuses to start only if the devices could not even listen.

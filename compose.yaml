@@ -1,0 +1,18 @@
+# MockNet in port mode, reachable only from this computer:
+#
+#   docker compose up --build
+#
+# See docs/docker.md.
+name: mocknet
+services:
+  mocknet:
+    build: .
+    image: mocknet
+    ports:
+      - "127.0.0.1:8080:8080"
+      # Only devices on these ports can be reached.
+      - "127.0.0.1:${MOCKNET_PORTS:-20000-20099}:${MOCKNET_PORTS:-20000-20099}"
+    volumes:
+      - data:/data
+volumes:
+  data:

@@ -1,0 +1,31 @@
+# MockNet in IP mode: devices at 10.50.0.1, 10.50.0.2 and so on, all on port 22.
+#
+#   docker compose -f compose.ip-mode.yaml up --build
+#
+# See docs/docker.md for how clients get to these addresses.
+name: mocknet-ip
+services:
+  mocknet:
+    build: .
+    image: mocknet
+    # Only to add the route, which sends the whole network to MockNet.
+    user: root
+    cap_add: [NET_ADMIN]
+    command:
+      - sh
+      - -c
+      - ip route add local 10.50.0.0/16 dev lo && exec mocknet-server /etc/mocknet/ip-mode.yaml
+    networks:
+      default:
+        ipv4_address: 10.49.0.2
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/data
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.49.0.0/24
+volumes:
+  data:
