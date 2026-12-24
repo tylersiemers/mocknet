@@ -1,0 +1,12 @@
+# 10,000 devices, for scale tests. See docs/scale.md.
+seed: 1
+listen: 127.0.0.1
+profiles: profiles
+bulk:
+  - count: 10000
+    first_id: 1
+    first_port: 20000
+    hostname: "dev-{n:05}"
+    # Six in ten devices are Cisco, three are Nokia and one is mynewos.
+    profiles: { cisco-ios: 6, nokia-sros: 3, mynewos: 1 }
+    credentials: { username: admin, password: mocknet }

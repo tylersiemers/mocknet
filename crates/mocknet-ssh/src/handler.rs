@@ -8,7 +8,8 @@ use russh::server::{
     Auth, ChannelOpenHandle, Handler, Msg, PublicKeyOffer, Response, Session, VerifiedPublicKey,
 };
 use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
-use tracing::{error, info, warn};
+use tokio::sync::oneshot;
+use tracing::{debug, error, warn};
 
 use crate::shell;
 
@@ -16,13 +17,16 @@ pub struct Connection {
     device: Arc<Device>,
     /// Set once logged in.
     username: String,
+    /// Dropped after the key exchange, which tells the server to start another.
+    key_exchange: Option<oneshot::Sender<()>>,
 }
 
 impl Connection {
-    pub fn new(device: Arc<Device>) -> Self {
+    pub fn new(device: Arc<Device>, key_exchange: oneshot::Sender<()>) -> Self {
         Self {
             device,
             username: String::new(),
+            key_exchange: Some(key_exchange),
         }
     }
 
@@ -30,7 +34,8 @@ impl Connection {
     fn decide(&mut self, user: &str, method: &str, accepted: bool) -> Auth {
         let device = self.device.hostname();
         if accepted {
-            info!(device, user, method, "login accepted");
+            // Thousands of these arrive at once, and logging is not free.
+            debug!(device, user, method, "login accepted");
             self.username = user.to_owned();
             Auth::Accept
         } else {
@@ -63,6 +68,8 @@ impl Handler for Connection {
     type Error = russh::Error;
 
     async fn authentication_banner(&mut self) -> Result<Option<String>, Self::Error> {
+        // The first login attempt is the first sign that the key exchange is done.
+        self.key_exchange = None;
         Ok(match self.device.login_banner() {
             Some(Ok(text)) => Some(shell::with_crlf(&text)),
             Some(Err(e)) => {
