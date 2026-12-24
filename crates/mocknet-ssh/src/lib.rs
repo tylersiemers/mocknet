@@ -8,4 +8,4 @@ mod server;
 mod shell;
 
 pub use locator::{DeviceLocator, PortMap};
-pub use server::{Server, ServerError};
+pub use server::{Options, Server, ServerError};

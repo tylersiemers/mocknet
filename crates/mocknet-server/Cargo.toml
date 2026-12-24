@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 mocknet-core.workspace = true
 mocknet-ssh.workspace = true
+rlimit.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 thiserror.workspace = true

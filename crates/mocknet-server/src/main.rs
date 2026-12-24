@@ -1,14 +1,15 @@
 //! The MockNet server.
 
 mod config;
+mod descriptors;
 
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use mocknet_ssh::{PortMap, Server};
-use tracing::{error, info};
+use mocknet_ssh::{Options, PortMap, Server};
+use tracing::{debug, error, info};
 use tracing_subscriber::EnvFilter;
 
 use config::Fleet;
@@ -37,7 +38,12 @@ async fn main() -> ExitCode {
 }
 
 async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
-    let Fleet { seed, devices } = Fleet::load(&path)?;
+    let Fleet {
+        seed,
+        max_concurrent_handshakes,
+        devices,
+    } = Fleet::load(&path)?;
+    descriptors::prepare(devices.len())?;
     let locator = PortMap::new(
         devices
             .iter()
@@ -48,11 +54,21 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
         devices.iter().map(|(address, _)| *address),
         devices.iter().map(|(_, device)| device.as_ref()),
         locator,
+        Options {
+            max_concurrent_handshakes,
+        },
     )
     .await?;
     for (address, device) in &devices {
-        info!(device = device.hostname(), %address, "ready");
+        debug!(device = device.hostname(), %address, "listening");
     }
+    let ports = || devices.iter().map(|(address, _)| address.port());
+    info!(
+        devices = devices.len(),
+        first_port = ports().min(),
+        last_port = ports().max(),
+        "ready"
+    );
     tokio::select! {
         () = server.run() => {}
         result = tokio::signal::ctrl_c() => {

@@ -2,13 +2,16 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use mocknet_core::Device;
 use russh::SshId;
 use russh::server::Config;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 use tracing::{debug, warn};
 
@@ -18,6 +21,12 @@ use crate::locator::DeviceLocator;
 
 const DEFAULT_SSH_VERSION: &str = "MockNet";
 const REJECTION_DELAY: Duration = Duration::from_secs(1);
+/// How long one connection may occupy a handshake slot. A handshake can take
+/// longer without being cut off, for example while a person is asked to confirm
+/// the host key, but then no longer counts towards the limit.
+const HANDSHAKE_SLOT_TIME: Duration = Duration::from_secs(1);
+/// How long a client may take to identify itself as an SSH client.
+const IDENTIFICATION_TIMEOUT: Duration = Duration::from_secs(60);
 const CHANNEL_WINDOW: u32 = 64 * 1024;
 const MAX_CHANNELS: usize = 10;
 
@@ -30,6 +39,13 @@ pub enum ServerError {
     },
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Key exchanges that may run at once. Further connections wait their turn,
+    /// so that a storm of them is served in order.
+    pub max_concurrent_handshakes: usize,
+}
+
 /// Bound listeners, ready to serve.
 pub struct Server {
     listeners: Vec<TcpListener>,
@@ -40,6 +56,8 @@ struct Shared {
     locator: Box<dyn DeviceLocator>,
     /// SSH settings by device ID, including each device's host key.
     configs: HashMap<u32, Arc<Config>>,
+    handshakes: Semaphore,
+    accept_errors: LogThrottle,
 }
 
 impl Server {
@@ -49,6 +67,7 @@ impl Server {
         addresses: impl IntoIterator<Item = SocketAddr>,
         devices: impl IntoIterator<Item = &'a Device>,
         locator: impl DeviceLocator,
+        options: Options,
     ) -> Result<Self, ServerError> {
         let mut listeners = Vec::new();
         for address in addresses {
@@ -66,6 +85,8 @@ impl Server {
             shared: Arc::new(Shared {
                 locator: Box::new(locator),
                 configs,
+                handshakes: Semaphore::new(options.max_concurrent_handshakes),
+                accept_errors: LogThrottle::new(),
             }),
         })
     }
@@ -93,7 +114,10 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             }
             Err(e) => {
                 // Usually out of file descriptors; give sessions time to end.
-                warn!(error = %e, "could not accept a connection");
+                // Every listener can hit this at once, so do not log each time.
+                if shared.accept_errors.ready() {
+                    warn!(error = %e, "could not accept connections; they wait until sessions end");
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
@@ -107,9 +131,56 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Result<(), russh::Error> {
     let Some(config) = shared.configs.get(&device.id()) else {
         return Ok(());
     };
-    russh::server::run_stream(Arc::clone(config), stream, Connection::new(device))
-        .await?
+    // `Config::nodelay` only applies to sockets that `russh` accepts itself.
+    // Without this every login waits for a delayed acknowledgement or two.
+    stream.set_nodelay(true)?;
+
+    let (key_exchanged, exchanged) = oneshot::channel();
+    let handler = Connection::new(device, key_exchanged);
+
+    // This part only swaps version strings and costs next to nothing, so it is
+    // not limited. A client that connects and says nothing takes no slot.
+    let start = russh::server::start_stream(Arc::clone(config), stream, handler);
+    let (_handle, session) = tokio::time::timeout(IDENTIFICATION_TIMEOUT, start)
         .await
+        .map_err(|_| russh::Error::ConnectionTimeout)??;
+    let mut session = pin!(session);
+
+    let slot = shared.handshakes.acquire().await;
+    tokio::select! {
+        result = &mut session => return result,
+        _ = exchanged => {}
+        () = tokio::time::sleep(HANDSHAKE_SLOT_TIME) => {}
+    }
+    drop(slot);
+    session.await
+}
+
+/// Lets a repeated message through at most once every few seconds.
+struct LogThrottle {
+    start: Instant,
+    /// Seconds after `start` from which the next message may be logged.
+    next: AtomicU64,
+}
+
+impl LogThrottle {
+    const SECONDS: u64 = 5;
+
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            next: AtomicU64::new(0),
+        }
+    }
+
+    fn ready(&self) -> bool {
+        let now = self.start.elapsed().as_secs();
+        self.next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                (now >= next).then_some(now + Self::SECONDS)
+            })
+            .is_ok()
+    }
 }
 
 fn config(seed: u64, device: &Device) -> Config {
@@ -125,6 +196,5 @@ fn config(seed: u64, device: &Device) -> Config {
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.window_size = CHANNEL_WINDOW;
     config.max_channels = MAX_CHANNELS;
-    config.nodelay = true;
     config
 }

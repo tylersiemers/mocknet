@@ -150,6 +150,15 @@ impl Device {
         &self.profile
     }
 
+    /// The value a template would see for a variable.
+    pub fn variable(&self, name: &str) -> Option<String> {
+        self.variables()
+            .iter()
+            .filter_map(|values| values.get_attr(name).ok())
+            .find(|value| !value.is_undefined())
+            .map(|value| value.to_string())
+    }
+
     /// Text to show before login, if the profile has any.
     pub fn login_banner(&self) -> Option<Result<String, TemplateError>> {
         let banner = self.profile.login_banner(&self.variables())?;
