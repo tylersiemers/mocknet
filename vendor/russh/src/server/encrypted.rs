@@ -105,7 +105,7 @@ impl Session {
                 }
                 Ok(())
             }
-            // Paramiko requests the service again before every attempt.
+            // Changed in MockNet: Paramiko requests the service again before every attempt.
             (EncryptedState::WaitingAuthRequest(_), Some((&msg::SERVICE_REQUEST, r))) => {
                 let mut r = map_err!(Decoder::new(r))?;
                 let request = map_err!(String::decode(&mut r))?;

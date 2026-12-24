@@ -4,4 +4,6 @@
 
 The fix is proposed upstream in https://github.com/Eugeny/russh/pull/862.
 
+russh is licensed under the [Apache License 2.0](russh/LICENSE), not under MockNet's MIT license.
+
 To drop this copy once an official release has the fix, delete `vendor/`, remove `[patch.crates-io]` and `exclude` from the root `Cargo.toml`, and run the client tests.
