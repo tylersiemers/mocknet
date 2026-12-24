@@ -120,7 +120,7 @@ On a 4-core, 16 GB Linux virtual machine that also ran the test client, MockNet 
 Automated tests log in with OpenSSH, Paramiko, Netmiko and Scrapli on Linux. The Docker image is built and tried on Intel/AMD and ARM Linux machines after every change. Not tested so far:
 
 - Comparison with real Cisco or Nokia devices
-- Windows, and macOS beyond a first try: the Docker image builds and starts on a Mac, but the automated tests have not run there
+- Windows, and macOS without Docker (the Docker image was tried by hand on a Mac: logins, commands, faults and the web UI work)
 - The web UI in Safari and Firefox (it was tested in Chromium)
 - Ansible with Nokia devices (it was tried with Cisco devices only)
 
