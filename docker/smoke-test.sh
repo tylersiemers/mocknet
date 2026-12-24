@@ -19,10 +19,13 @@ check() { # port, address
 }
 
 echo "== The README's docker run"
-command=$(sed -n '/^docker run/,/ghcr/p' README.md | sed 's/ -it / --detach --pull never /')
+# Without --rm, because Docker then removes the container only some time after
+# `docker stop`, and the volume stays in use until it has.
+command=$(sed -n '/^docker run/,/ghcr/p' README.md | sed 's/ --rm -it / --detach --pull never /')
 eval "$command"
 check 20000 127.0.0.1 || { docker logs mocknet; exit 1; }
 docker stop mocknet
+docker rm mocknet
 docker volume rm mocknet-data
 
 echo "== compose.yaml"
