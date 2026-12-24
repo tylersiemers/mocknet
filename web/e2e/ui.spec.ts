@@ -248,6 +248,30 @@ test("profiles are imported from YAML", async ({ page }) => {
   await expect(row(page, "child")).toContainText("Other");
 });
 
+test("a built-in profile is edited, restored, deleted and brought back", async ({ page }) => {
+  const url = "/api/v1/profiles/mynewos-edge";
+  const original = await (await page.request.get(`${url}/yaml`)).text();
+  await page.request.put(url, {
+    data: `${original}# edited\n`,
+    headers: { "content-type": "application/yaml" },
+  });
+  await page.goto("/profiles/");
+  await expect(row(page, "mynewos-edge")).toContainText("Built-in Edited");
+  await expect(row(page, "cisco-ios")).not.toContainText("Edited");
+  await page.getByRole("link", { name: "mynewos-edge" }).click();
+  await page.getByRole("button", { name: "Restore built-in" }).click();
+  await dialog(page).getByRole("button", { name: "Restore" }).click();
+  await expect(page.getByRole("button", { name: "Restore built-in" })).toBeHidden();
+  expect(await (await page.request.get(`${url}/yaml`)).text()).toBe(original);
+
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await dialog(page).getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("link", { name: "mynewos-edge" })).toBeHidden();
+  await page.getByRole("button", { name: "Restore mynewos-edge" }).click();
+  await expect(page.getByRole("link", { name: "mynewos-edge" })).toBeVisible();
+  await expect(page.getByText("Deleted built-in profiles")).toBeHidden();
+});
+
 test("faults are created, applied to devices, seen and turned off", async ({ page }) => {
   await page.goto("/faults/");
   await expect(page.getByText("Every device answers quickly and correctly.")).toBeVisible();

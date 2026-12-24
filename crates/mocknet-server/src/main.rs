@@ -52,23 +52,30 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
     let mut store = Store::open(&config.database).await?;
     let stored = store.load().await?;
     let new = stored.is_none();
+    let profiles = match config.read_profiles() {
+        Ok(profiles) => profiles,
+        Err(e) if new => return Err(e.into()),
+        Err(e) => {
+            warn!("the built-in profiles are not updated: {e}");
+            Vec::new()
+        }
+    };
+    let built_in = profiles
+        .iter()
+        .map(|(source, yaml)| (source.name().to_owned(), yaml.clone()))
+        .collect();
     let contents = match stored {
         Some(contents) => {
             if !config.devices.is_empty() || !config.bulk.is_empty() {
                 info!(
-                    "devices and profiles come from {}; those in {} only fill a new database",
+                    "devices come from {}; those in {} only fill a new database",
                     config.database.display(),
                     path.display()
                 );
             }
             contents
         }
-        None => Fleet::plan(
-            config.read_profiles()?,
-            config.devices,
-            config.bulk,
-            config.fault_policies,
-        )?,
+        None => Fleet::plan(profiles, config.devices, config.bulk, config.fault_policies)?,
     };
 
     let activity = Arc::new(Activity::default());
@@ -84,6 +91,7 @@ async fn run(path: PathBuf) -> Result<(), Box<dyn Error>> {
     let setup = Setup {
         seed,
         addressing,
+        built_in,
         server,
         file_limit,
     };

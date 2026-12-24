@@ -97,7 +97,7 @@ This starts the four devices in [mocknet.yaml](mocknet.yaml), on the ports 20000
 
 Built from source, MockNet reads `mocknet.yaml`, or the file you name as its only argument. In Docker, it reads [docker/mocknet.yaml](docker/mocknet.yaml), and [docs/docker.md](docs/docker.md#port-mode) shows how to use your own.
 
-On the first start, it fills a database with the profiles in `profiles/` and the devices in the configuration file. From then on the database counts, and editing those profiles and devices in the files changes nothing. To start over, stop MockNet and delete the database. With `docker run` that is the volume `mocknet-data`, with Compose `docker compose down -v` deletes it, and without Docker it is the files `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
+On the first start, it fills a database with the devices in the configuration file. From then on the database counts, and editing those devices in the file changes nothing. The built-in profiles in `profiles/` are different: each start [brings them up to date](docs/profiles.md#built-in-profiles-and-updates) and keeps what you changed. To start over, stop MockNet and delete the database. With `docker run` that is the volume `mocknet-data`, with Compose `docker compose down -v` deletes it, and without Docker it is the files `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
 
 | Setting | Meaning |
 |---|---|
@@ -109,7 +109,8 @@ On the first start, it fills a database with the profiles in `profiles/` and the
 | `advertise` | IP address of the devices in the web UI and in exports, if it is not `listen`. |
 | `database` | Default: the configuration file's name, ending in `.db`. |
 | `max_concurrent_handshakes` | See [docs/scale.md](docs/scale.md#connection-storms). Default 256. |
-| `profiles`, `devices`, `bulk`, `fault_policies` | What a new database starts with. |
+| `profiles` | Folder of the built-in profiles. |
+| `devices`, `bulk`, `fault_policies` | What a new database starts with. |
 
 For many similar devices, use a `bulk` section instead of listing them, as [mocknet-10k.yaml](mocknet-10k.yaml) does. Set `RUST_LOG=mocknet_ssh=debug` for more logging, including successful logins.
 

@@ -100,6 +100,18 @@ export function useProfileChain(name: string | null | undefined) {
   });
 }
 
+/** What comes with this version of MockNet, and how the stored ones differ. */
+export function useBuiltInProfiles() {
+  return useQuery({
+    queryKey: ["profiles", "built-in"],
+    queryFn: () => read(api.GET("/api/v1/built-in-profiles")),
+  });
+}
+
+export function restoreProfile(name: string) {
+  return read(api.POST("/api/v1/built-in-profiles/{name}/restore", byName(name)));
+}
+
 export function fetchYaml(name: string): Promise<string> {
   const options = { ...byName(name), parseAs: "text" as const };
   return read(api.GET("/api/v1/profiles/{name}/yaml", options));

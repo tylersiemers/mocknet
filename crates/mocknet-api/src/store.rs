@@ -1,7 +1,7 @@
 //! The SQLite database. It is read once at startup and written on each change;
 //! nothing else is served from it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use mocknet_core::FaultPolicy;
@@ -36,11 +36,31 @@ pub enum StoreError {
 /// Everything in the database.
 #[derive(Debug, Default)]
 pub struct Contents {
-    /// YAML by profile name.
-    pub profiles: Vec<(String, String)>,
+    pub profiles: Vec<StoredProfile>,
+    /// Built-in profiles that the user deleted.
+    pub deleted_profiles: BTreeSet<String>,
+    /// Whether `base` is right. Older databases do not have it.
+    pub bases_known: bool,
     pub devices: Vec<DeviceRecord>,
     pub next_device_id: u32,
     pub policies: Policies,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredProfile {
+    pub name: String,
+    pub yaml: String,
+    /// The version of the built-in profile that `yaml` started from. `None` if
+    /// this is not a built-in profile.
+    pub base: Option<String>,
+}
+
+impl StoredProfile {
+    /// A built-in profile without changes.
+    pub fn built_in(name: String, yaml: String) -> Self {
+        let base = Some(yaml.clone());
+        Self { name, yaml, base }
+    }
 }
 
 /// Fault policies by name.
@@ -63,6 +83,17 @@ impl Store {
         Self::connect(SqliteConnectOptions::new().in_memory(true)).await
     }
 
+    /// Makes this look like a database from before `base` was stored.
+    #[cfg(test)]
+    pub async fn forget_bases(&mut self) {
+        for statement in [
+            "UPDATE profiles SET base = NULL",
+            "UPDATE fleet SET bases_known = 0",
+        ] {
+            sqlx::query(statement).execute(&mut self.0).await.unwrap();
+        }
+    }
+
     async fn connect(options: SqliteConnectOptions) -> Result<Self, StoreError> {
         let mut connection = options.foreign_keys(true).connect().await?;
         sqlx::migrate!().run(&mut connection).await?;
@@ -71,13 +102,19 @@ impl Store {
 
     /// Reads everything, or `None` if the database was never filled.
     pub async fn load(&mut self) -> Result<Option<Contents>, StoreError> {
-        let next: Option<i64> = sqlx::query_scalar("SELECT next_device_id FROM fleet")
-            .fetch_optional(&mut self.0)
-            .await?;
-        let Some(next) = next else {
+        let fleet: Option<(i64, bool)> =
+            sqlx::query_as("SELECT next_device_id, bases_known FROM fleet")
+                .fetch_optional(&mut self.0)
+                .await?;
+        let Some((next, bases_known)) = fleet else {
             return Ok(None);
         };
-        let profiles = sqlx::query_as("SELECT name, yaml FROM profiles ORDER BY name")
+        let profiles: Vec<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT name, yaml, base FROM profiles ORDER BY name")
+                .fetch_all(&mut self.0)
+                .await?;
+        let profile = |(name, yaml, base)| StoredProfile { name, yaml, base };
+        let deleted: Vec<String> = sqlx::query_scalar("SELECT name FROM deleted_profiles")
             .fetch_all(&mut self.0)
             .await?;
         let rows = sqlx::query("SELECT * FROM devices ORDER BY id")
@@ -93,7 +130,9 @@ impl Store {
         };
         Ok(Some(Contents {
             policies: policies.into_iter().map(policy).collect::<Result<_, _>>()?,
-            profiles,
+            profiles: profiles.into_iter().map(profile).collect(),
+            deleted_profiles: deleted.into_iter().collect(),
+            bases_known,
             devices: rows.iter().map(device).collect::<Result<_, _>>()?,
             next_device_id: u32::try_from(next).unwrap_or(u32::MAX),
         }))
@@ -106,8 +145,8 @@ impl Store {
         for statement in ["DELETE FROM devices", "DELETE FROM profiles"] {
             sqlx::query(statement).execute(&mut *transaction).await?;
         }
-        for (name, yaml) in &contents.profiles {
-            put_profile(&mut transaction, name, yaml).await?;
+        for profile in &contents.profiles {
+            put_profile(&mut transaction, profile).await?;
         }
         for device in &contents.devices {
             put_device(&mut transaction, device).await?;
@@ -117,16 +156,40 @@ impl Store {
         Ok(transaction.commit().await?)
     }
 
-    pub async fn put_profile(&mut self, name: &str, yaml: &str) -> Result<(), StoreError> {
-        put_profile(&mut self.0, name, yaml).await
+    pub async fn put_profile(&mut self, profile: &StoredProfile) -> Result<(), StoreError> {
+        put_profile(&mut self.0, profile).await
     }
 
-    pub async fn delete_profile(&mut self, name: &str) -> Result<(), StoreError> {
+    /// Stores the outcome of bringing the built-in profiles up to date.
+    pub async fn update_built_in(
+        &mut self,
+        profiles: &[StoredProfile],
+        deleted: &BTreeSet<String>,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.0.begin().await?;
+        for profile in profiles {
+            put_profile(&mut transaction, profile).await?;
+        }
+        for name in deleted {
+            put_deleted_profile(&mut transaction, name).await?;
+        }
+        sqlx::query("UPDATE fleet SET bases_known = 1")
+            .execute(&mut *transaction)
+            .await?;
+        Ok(transaction.commit().await?)
+    }
+
+    /// Also remembers built-in profiles as deleted.
+    pub async fn delete_profile(&mut self, name: &str, built_in: bool) -> Result<(), StoreError> {
+        let mut transaction = self.0.begin().await?;
         sqlx::query("DELETE FROM profiles WHERE name = ?")
             .bind(name)
-            .execute(&mut self.0)
+            .execute(&mut *transaction)
             .await?;
-        Ok(())
+        if built_in {
+            put_deleted_profile(&mut transaction, name).await?;
+        }
+        Ok(transaction.commit().await?)
     }
 
     pub async fn add_devices(
@@ -194,17 +257,28 @@ async fn put_policies(
 
 async fn put_profile(
     connection: &mut SqliteConnection,
-    name: &str,
-    yaml: &str,
+    profile: &StoredProfile,
 ) -> Result<(), StoreError> {
     sqlx::query(
-        "INSERT INTO profiles (name, yaml) VALUES (?, ?)
-         ON CONFLICT (name) DO UPDATE SET yaml = excluded.yaml",
+        "INSERT INTO profiles (name, yaml, base) VALUES (?, ?, ?)
+         ON CONFLICT (name) DO UPDATE SET yaml = excluded.yaml, base = excluded.base",
     )
-    .bind(name)
-    .bind(yaml)
+    .bind(&profile.name)
+    .bind(&profile.yaml)
+    .bind(&profile.base)
     .execute(connection)
     .await?;
+    Ok(())
+}
+
+async fn put_deleted_profile(
+    connection: &mut SqliteConnection,
+    name: &str,
+) -> Result<(), StoreError> {
+    sqlx::query("INSERT INTO deleted_profiles (name) VALUES (?) ON CONFLICT DO NOTHING")
+        .bind(name)
+        .execute(connection)
+        .await?;
     Ok(())
 }
 
@@ -238,7 +312,7 @@ async fn put_device(
 
 async fn put_next_id(connection: &mut SqliteConnection, next: u32) -> Result<(), StoreError> {
     sqlx::query(
-        "INSERT INTO fleet (only_row, next_device_id) VALUES (1, ?)
+        "INSERT INTO fleet (only_row, next_device_id, bases_known) VALUES (1, ?, 1)
          ON CONFLICT (only_row) DO UPDATE SET next_device_id = excluded.next_device_id",
     )
     .bind(next)
