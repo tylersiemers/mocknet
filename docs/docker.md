@@ -1,6 +1,6 @@
 # Docker
 
-The image contains the server, the web UI and the built-in profiles. Building it needs nothing but Docker.
+This is the easiest way to run MockNet. The image contains the server, the web UI and the built-in profiles. Building it needs nothing but Docker and takes some minutes the first time.
 
 ## Port mode
 
@@ -8,7 +8,7 @@ The image contains the server, the web UI and the built-in profiles. Building it
 docker compose up --build
 ```
 
-The web UI is at <http://127.0.0.1:8080>, and there are ten devices from port 20000: `ssh -p 20000 admin@127.0.0.1`, password `mocknet`. Only this computer can reach them.
+The web UI is at <http://127.0.0.1:8080>, and there are ten devices from port 20000: `ssh -p 20000 admin@127.0.0.1`, password `mocknet`. Only this computer can reach them. The warning at startup that other computers can reach the API is about the inside of the container; `compose.yaml` publishes it to this computer only.
 
 **More devices:** Docker has to publish every port. [compose.yaml](../compose.yaml) publishes 20000 to 20099, which is enough for 100 devices. For more, name the range:
 

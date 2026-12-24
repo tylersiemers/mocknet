@@ -32,6 +32,11 @@ COPY --from=server /usr/local/bin/mocknet-server /usr/local/bin/
 COPY --from=web /src/web/out /usr/share/mocknet/web
 COPY profiles /usr/share/mocknet/profiles
 COPY docker/*.yaml /etc/mocknet/
+COPY LICENSE /usr/share/doc/mocknet/
+COPY vendor/russh/LICENSE /usr/share/doc/mocknet/LICENSE-russh
+LABEL org.opencontainers.image.source=https://github.com/tylersiemers/mocknet \
+      org.opencontainers.image.description="Simulates up to 10,000 network devices over SSH" \
+      org.opencontainers.image.licenses=MIT
 USER mocknet
 VOLUME /data
 EXPOSE 8080
