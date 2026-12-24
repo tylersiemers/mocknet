@@ -6,12 +6,13 @@ use axum::extract::{FromRequest, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use mocknet_core::ProfileSource;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::ApiState;
+use super::devices::{Preview, PreviewRequest, answer};
 use super::error::{ApiError, ErrorBody, JsonBody, Path};
-use crate::fleet::ProfileEntry;
+use crate::fleet::{FleetError, ProfileEntry};
 
 const YAML: &str = "application/yaml";
 
@@ -72,20 +73,20 @@ impl<S: Send + Sync> FromRequest<S> for ProfileBody {
         let content_type = content_type.and_then(|value| value.split(';').next());
         if content_type.is_none_or(|value| value.trim() != YAML) {
             let JsonBody(source) = JsonBody::<ProfileSource>::from_request(request, state).await?;
-            let yaml = source.to_yaml().map_err(crate::fleet::FleetError::from)?;
+            let yaml = source.to_yaml().map_err(FleetError::from)?;
             return Ok(Self { source, yaml });
         }
         let body = Bytes::from_request(request, state).await;
         let body = body.map_err(|e| ApiError::invalid(e.body_text()))?;
         let yaml = String::from_utf8(body.into());
         let yaml = yaml.map_err(|_| ApiError::invalid("the profile is not UTF-8 text"))?;
-        let source = ProfileSource::from_yaml(&yaml).map_err(crate::fleet::FleetError::from)?;
+        let source = ProfileSource::from_yaml(&yaml).map_err(FleetError::from)?;
         Ok(Self { source, yaml })
     }
 }
 
 /// List all profiles.
-#[utoipa::path(get, path = "/profiles", tag = "profiles",
+#[utoipa::path(get, operation_id = "list_profiles", path = "/profiles", tag = "profiles",
     responses((status = 200, body = Vec<ProfileSummary>)))]
 pub async fn list(State(state): State<ApiState>) -> Json<Vec<ProfileSummary>> {
     let counts = state.fleet.device_counts();
@@ -98,7 +99,7 @@ pub async fn list(State(state): State<ApiState>) -> Json<Vec<ProfileSummary>> {
 }
 
 /// Create or import a profile.
-#[utoipa::path(post, path = "/profiles", tag = "profiles",
+#[utoipa::path(post, operation_id = "create_profile", path = "/profiles", tag = "profiles",
     request_body(content((ProfileSource = "application/json"), (String = "application/yaml"))),
     responses(
         (status = 201, body = ProfileDetail),
@@ -113,7 +114,7 @@ pub async fn create(
 }
 
 /// Read a profile.
-#[utoipa::path(get, path = "/profiles/{name}", tag = "profiles",
+#[utoipa::path(get, operation_id = "read_profile", path = "/profiles/{name}", tag = "profiles",
     params(("name" = String, Path)),
     responses((status = 200, body = ProfileDetail), (status = 404, body = ErrorBody)))]
 pub async fn read(
@@ -124,7 +125,7 @@ pub async fn read(
 }
 
 /// Replace a profile. Its devices change with their next command.
-#[utoipa::path(put, path = "/profiles/{name}", tag = "profiles",
+#[utoipa::path(put, operation_id = "replace_profile", path = "/profiles/{name}", tag = "profiles",
     params(("name" = String, Path)),
     request_body(content((ProfileSource = "application/json"), (String = "application/yaml"))),
     responses(
@@ -147,7 +148,7 @@ pub async fn replace(
 }
 
 /// Delete a profile that no device or other profile uses.
-#[utoipa::path(delete, path = "/profiles/{name}", tag = "profiles",
+#[utoipa::path(delete, operation_id = "delete_profile", path = "/profiles/{name}", tag = "profiles",
     params(("name" = String, Path)),
     responses(
         (status = 204),
@@ -161,8 +162,53 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfilePreviewRequest {
+    /// The profile, which need not be saved.
+    yaml: String,
+    /// Lend the hostname, the ID and, if it uses the profile or its parent, the
+    /// variables of this device. By default a made-up device is used.
+    device_id: Option<u32>,
+    command: String,
+    /// By default the mode after login.
+    mode: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProfilePreview {
+    #[serde(flatten)]
+    preview: Preview,
+    /// Every mode of the profile, inherited ones included.
+    modes: Vec<String>,
+}
+
+/// Check a profile and show what a device of it would answer, without saving
+/// it. Saving can still fail if the profile breaks one of its devices.
+#[utoipa::path(post, operation_id = "preview_profile", path = "/profiles/preview", tag = "profiles",
+    request_body = ProfilePreviewRequest,
+    responses(
+        (status = 200, body = ProfilePreview),
+        (status = 404, description = "The device does not exist", body = ErrorBody),
+        (status = 422, description = "The profile has a mistake, or the mode does not exist", body = ErrorBody)))]
+pub async fn preview(
+    State(state): State<ApiState>,
+    JsonBody(request): JsonBody<ProfilePreviewRequest>,
+) -> Result<Json<ProfilePreview>, ApiError> {
+    let source = ProfileSource::from_yaml(&request.yaml).map_err(FleetError::from)?;
+    let device = state.fleet.try_profile(source, request.device_id).await?;
+    let modes = device.profile().modes().map(str::to_owned).collect();
+    let request = PreviewRequest {
+        command: request.command,
+        mode: request.mode,
+        username: None,
+    };
+    let preview = answer(device, &request)?;
+    Ok(Json(ProfilePreview { preview, modes }))
+}
+
 /// Export a profile as YAML.
-#[utoipa::path(get, path = "/profiles/{name}/yaml", tag = "profiles",
+#[utoipa::path(get, operation_id = "export_profile", path = "/profiles/{name}/yaml", tag = "profiles",
     params(("name" = String, Path)),
     responses(
         (status = 200, body = String, content_type = "application/yaml"),

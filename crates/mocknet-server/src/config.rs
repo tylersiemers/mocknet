@@ -34,10 +34,13 @@ pub struct Config {
     /// Where the API listens.
     #[serde(default = "default_api")]
     pub api: SocketAddr,
-    /// By default the configuration file's path, ending in `.db`. This and
-    /// `profiles` are relative to the configuration file.
+    /// By default the configuration file's path, ending in `.db`. All paths
+    /// are relative to the configuration file.
     #[serde(default)]
     pub database: PathBuf,
+    /// The built web UI.
+    #[serde(default = "default_web")]
+    pub web: PathBuf,
     #[serde(default = "default_handshakes")]
     pub max_concurrent_handshakes: usize,
 
@@ -57,6 +60,10 @@ fn default_api() -> SocketAddr {
     SocketAddr::new(loopback(), 8080)
 }
 
+fn default_web() -> PathBuf {
+    "web/out".into()
+}
+
 fn default_handshakes() -> usize {
     256
 }
@@ -73,6 +80,7 @@ impl Config {
         }
         let folder = path.parent().unwrap_or(Path::new(""));
         config.profiles = folder.join(&config.profiles);
+        config.web = folder.join(&config.web);
         config.database = if config.database.as_os_str().is_empty() {
             path.with_extension("db")
         } else {

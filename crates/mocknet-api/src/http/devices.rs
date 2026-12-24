@@ -6,14 +6,15 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use mocknet_core::{CommandSource, LiveDevice, Origin, Session, Step};
+use mocknet_core::{CommandSource, Device, LiveDevice, Origin, PatternSource, Session, Step};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::ApiState;
 use super::error::{ApiError, ErrorBody, JsonBody, Path, Query};
+use crate::activity::DeviceActivity;
 use crate::fleet::DeviceEntry;
-use crate::model::{BulkDevices, Credentials, DeviceUpdate, NewDevice};
+use crate::model::{BulkDevices, Credentials, DeviceRecord, DeviceUpdate, NewDevice};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1000;
@@ -150,7 +151,7 @@ pub struct PageRequest {
 }
 
 /// List devices.
-#[utoipa::path(get, path = "/devices", tag = "devices",
+#[utoipa::path(get, operation_id = "list_devices", path = "/devices", tag = "devices",
     params(DeviceFilter, PageRequest),
     responses((status = 200, body = DevicePage)))]
 pub async fn list(
@@ -177,8 +178,120 @@ pub async fn list(
     })
 }
 
+/// List only the IDs of devices, on all pages, to act on them afterwards.
+#[utoipa::path(get, operation_id = "list_device_ids", path = "/devices/ids", tag = "devices",
+    params(DeviceFilter),
+    responses((status = 200, body = Vec<u32>)))]
+pub async fn ids(
+    State(state): State<ApiState>,
+    Query(filter): Query<DeviceFilter>,
+) -> Json<Vec<u32>> {
+    let devices = filter.apply(&state);
+    Json(devices.iter().map(|entry| entry.record.id).collect())
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TagCount {
+    tag: String,
+    devices: usize,
+}
+
+/// List the tags in use.
+#[utoipa::path(get, operation_id = "list_tags", path = "/tags", tag = "devices",
+    responses((status = 200, body = Vec<TagCount>)))]
+pub async fn tags(State(state): State<ApiState>) -> Json<Vec<TagCount>> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in state.fleet.devices() {
+        for tag in &entry.record.tags {
+            match counts.get_mut(tag) {
+                Some(count) => *count += 1,
+                None => drop(counts.insert(tag.clone(), 1)),
+            }
+        }
+    }
+    let counts = counts.into_iter();
+    Json(
+        counts
+            .map(|(tag, devices)| TagCount { tag, devices })
+            .collect(),
+    )
+}
+
+/// One change to many devices.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateMany {
+    ids: Vec<u32>,
+    /// Disabling devices drops their sessions.
+    enabled: Option<bool>,
+    #[serde(default)]
+    add_tags: BTreeSet<String>,
+    #[serde(default)]
+    remove_tags: BTreeSet<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Updated {
+    updated: usize,
+}
+
+/// Enable, disable or tag many devices: all of them, or none.
+#[utoipa::path(patch, operation_id = "update_devices", path = "/devices", tag = "devices",
+    request_body = UpdateMany,
+    responses(
+        (status = 200, body = Updated),
+        (status = 404, description = "An ID does not exist", body = ErrorBody),
+        (status = 409, description = "A port is in use, or the open file limit is too low", body = ErrorBody),
+        (status = 422, body = ErrorBody)))]
+pub async fn update_many(
+    State(state): State<ApiState>,
+    JsonBody(request): JsonBody<UpdateMany>,
+) -> Result<Json<Updated>, ApiError> {
+    let UpdateMany {
+        ids,
+        enabled,
+        add_tags,
+        remove_tags,
+    } = request;
+    let change = move |device: &DeviceRecord| {
+        let kept = device.tags.difference(&remove_tags);
+        DeviceUpdate {
+            enabled,
+            tags: Some(kept.chain(&add_tags).cloned().collect()),
+            ..DeviceUpdate::default()
+        }
+    };
+    let updated = state.fleet.update_all(ids, change).await?;
+    Ok(Json(Updated { updated }))
+}
+
+/// The devices to delete.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteMany {
+    ids: BTreeSet<u32>,
+}
+
+/// Delete devices by ID: all of them, or none if one does not exist.
+#[utoipa::path(post, operation_id = "delete_devices", path = "/devices/delete", tag = "devices",
+    request_body = DeleteMany,
+    responses(
+        (status = 200, body = Deleted),
+        (status = 404, description = "An ID does not exist", body = ErrorBody)))]
+pub async fn delete_many(
+    State(state): State<ApiState>,
+    JsonBody(request): JsonBody<DeleteMany>,
+) -> Result<Json<Deleted>, ApiError> {
+    let deleted = request.ids.len();
+    state
+        .fleet
+        .delete(request.ids.into_iter().collect())
+        .await?;
+    Ok(Json(Deleted { deleted }))
+}
+
 /// Create one device.
-#[utoipa::path(post, path = "/devices", tag = "devices",
+#[utoipa::path(post, operation_id = "create_device", path = "/devices", tag = "devices",
     request_body = NewDevice,
     responses(
         (status = 201, body = DeviceDetail),
@@ -205,7 +318,7 @@ pub struct BulkCreated {
 }
 
 /// Create many similar devices: all of them, or none if one is not possible.
-#[utoipa::path(post, path = "/devices/bulk", tag = "devices",
+#[utoipa::path(post, operation_id = "create_devices", path = "/devices/bulk", tag = "devices",
     request_body = BulkDevices,
     responses(
         (status = 201, body = BulkCreated),
@@ -250,7 +363,7 @@ pub struct Deleted {
 }
 
 /// Delete every device that matches.
-#[utoipa::path(delete, path = "/devices", tag = "devices",
+#[utoipa::path(delete, operation_id = "delete_matching_devices", path = "/devices", tag = "devices",
     params(DeleteRequest),
     responses(
         (status = 200, body = Deleted),
@@ -278,7 +391,7 @@ pub async fn delete_matching(
 }
 
 /// Read a device.
-#[utoipa::path(get, path = "/devices/{id}", tag = "devices",
+#[utoipa::path(get, operation_id = "read_device", path = "/devices/{id}", tag = "devices",
     params(("id" = u32, Path)),
     responses((status = 200, body = DeviceDetail), (status = 404, body = ErrorBody)))]
 pub async fn read(
@@ -289,7 +402,7 @@ pub async fn read(
 }
 
 /// Change a device. Open sessions stay and change with their next command.
-#[utoipa::path(patch, path = "/devices/{id}", tag = "devices",
+#[utoipa::path(patch, operation_id = "update_device", path = "/devices/{id}", tag = "devices",
     params(("id" = u32, Path)),
     request_body = DeviceUpdate,
     responses(
@@ -302,12 +415,12 @@ pub async fn update(
     Path(id): Path<u32>,
     JsonBody(update): JsonBody<DeviceUpdate>,
 ) -> Result<Json<DeviceDetail>, ApiError> {
-    let entry = state.fleet.update(id, |_| update).await?;
+    let entry = state.fleet.update(id, move |_| update.clone()).await?;
     Ok(detail(&state, &entry))
 }
 
 /// Delete a device and drop its sessions.
-#[utoipa::path(delete, path = "/devices/{id}", tag = "devices",
+#[utoipa::path(delete, operation_id = "delete_device", path = "/devices/{id}", tag = "devices",
     params(("id" = u32, Path)),
     responses((status = 204), (status = 404, body = ErrorBody)))]
 pub async fn delete(
@@ -319,7 +432,7 @@ pub async fn delete(
 }
 
 /// List the custom commands of a device.
-#[utoipa::path(get, path = "/devices/{id}/commands", tag = "custom commands",
+#[utoipa::path(get, operation_id = "list_commands", path = "/devices/{id}/commands", tag = "custom commands",
     params(("id" = u32, Path)),
     responses((status = 200, body = Vec<CommandSource>), (status = 404, body = ErrorBody)))]
 pub async fn commands(
@@ -330,7 +443,7 @@ pub async fn commands(
 }
 
 /// Replace all custom commands of a device.
-#[utoipa::path(put, path = "/devices/{id}/commands", tag = "custom commands",
+#[utoipa::path(put, operation_id = "replace_commands", path = "/devices/{id}/commands", tag = "custom commands",
     params(("id" = u32, Path)),
     request_body = Vec<CommandSource>,
     responses(
@@ -342,8 +455,8 @@ pub async fn replace_commands(
     Path(id): Path<u32>,
     JsonBody(commands): JsonBody<Vec<CommandSource>>,
 ) -> Result<Json<Vec<CommandSource>>, ApiError> {
-    let change = |_: &_| DeviceUpdate {
-        commands: Some(commands),
+    let change = move |_: &_| DeviceUpdate {
+        commands: Some(commands.clone()),
         ..DeviceUpdate::default()
     };
     let entry = state.fleet.update(id, change).await?;
@@ -351,7 +464,7 @@ pub async fn replace_commands(
 }
 
 /// Add one custom command to a device.
-#[utoipa::path(post, path = "/devices/{id}/commands", tag = "custom commands",
+#[utoipa::path(post, operation_id = "add_command", path = "/devices/{id}/commands", tag = "custom commands",
     params(("id" = u32, Path)),
     request_body = CommandSource,
     responses(
@@ -363,9 +476,9 @@ pub async fn add_command(
     Path(id): Path<u32>,
     JsonBody(command): JsonBody<CommandSource>,
 ) -> Result<(StatusCode, Json<Vec<CommandSource>>), ApiError> {
-    let change = |device: &crate::model::DeviceRecord| {
+    let change = move |device: &DeviceRecord| {
         let mut commands = device.commands.clone();
-        commands.push(command);
+        commands.push(command.clone());
         DeviceUpdate {
             commands: Some(commands),
             ..DeviceUpdate::default()
@@ -375,14 +488,114 @@ pub async fn add_command(
     Ok((StatusCode::CREATED, Json(entry.record.commands.clone())))
 }
 
+/// A command that a device answers, or would if another did not win.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EffectiveCommand {
+    command: CommandSource,
+    /// The profile that defines it, or nothing for a custom command.
+    profile: Option<String>,
+    /// Another command always answers instead.
+    overridden: bool,
+    /// The profile of that other command, or nothing for a custom command.
+    overridden_by: Option<String>,
+}
+
+/// List every command of a device: its own, its profile's, then each parent
+/// profile's.
+#[utoipa::path(get, operation_id = "effective_commands", path = "/devices/{id}/effective-commands", tag = "custom commands",
+    params(("id" = u32, Path)),
+    responses((status = 200, body = Vec<EffectiveCommand>), (status = 404, body = ErrorBody)))]
+pub async fn effective_commands(
+    State(state): State<ApiState>,
+    Path(id): Path<u32>,
+) -> Result<Json<Vec<EffectiveCommand>>, ApiError> {
+    let entry = state.fleet.device(id)?;
+    let mut levels = vec![(None, entry.record.commands.clone())];
+    let mut next = Some(entry.record.profile.clone());
+    while let Some(name) = next {
+        let profile = state.fleet.profile(&name)?;
+        levels.push((Some(name), profile.source.commands().to_vec()));
+        next = profile.source.extends().map(str::to_owned);
+    }
+
+    let device = entry.device();
+    let modes: Vec<String> = device.profile().modes().map(str::to_owned).collect();
+    let mut session = Session::new(Arc::new(LiveDevice::new(device)), "admin");
+    let mut commands: Vec<EffectiveCommand> = Vec::new();
+    for (profile, sources) in levels {
+        for command in sources {
+            let winner = match &command.r#match {
+                PatternSource::Text(text) => {
+                    let modes = command.modes.as_ref().unwrap_or(&modes);
+                    winner(&mut session, text, modes, profile.as_deref())
+                }
+                // What a regex matches cannot be listed, so only the same one
+                // in a nearer level counts.
+                PatternSource::Regex(_) => {
+                    let text = command.r#match.to_string();
+                    let same = |other: &&EffectiveCommand| {
+                        other.profile != profile
+                            && other.command.modes.is_none()
+                            && other.command.r#match.to_string() == text
+                    };
+                    commands.iter().find(same).map(|c| c.profile.clone())
+                }
+            };
+            commands.push(EffectiveCommand {
+                command,
+                profile: profile.clone(),
+                overridden: winner.is_some(),
+                overridden_by: winner.flatten(),
+            });
+        }
+    }
+    Ok(Json(commands))
+}
+
+/// The level that answers a command in all of its modes, if that is not the
+/// level which defines it. The outer option is empty if there is none.
+fn winner(
+    session: &mut Session,
+    command: &str,
+    modes: &[String],
+    own: Option<&str>,
+) -> Option<Option<String>> {
+    let mut winner = None;
+    for mode in modes {
+        session.enter_mode(mode);
+        let level = match session.run(command).ok()?.origin {
+            Origin::Device => None,
+            Origin::Profile(name) => Some(name.to_string()),
+            Origin::Empty | Origin::BuiltIn | Origin::Unknown => return None,
+        };
+        if level.as_deref() == own {
+            return None;
+        }
+        winner = Some(level);
+    }
+    winner
+}
+
+/// List what clients last did on a device, newest first.
+#[utoipa::path(get, operation_id = "device_activity", path = "/devices/{id}/activity", tag = "devices",
+    params(("id" = u32, Path)),
+    responses((status = 200, body = Vec<DeviceActivity>), (status = 404, body = ErrorBody)))]
+pub async fn activity(
+    State(state): State<ApiState>,
+    Path(id): Path<u32>,
+) -> Result<Json<Vec<DeviceActivity>>, ApiError> {
+    state.fleet.device(id)?;
+    Ok(Json(state.activity.device_activity(id)))
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewRequest {
-    command: String,
+    pub command: String,
     /// By default the mode after login.
-    mode: Option<String>,
+    pub mode: Option<String>,
     /// By default `admin`.
-    username: Option<String>,
+    pub username: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -416,7 +629,7 @@ pub struct Preview {
 }
 
 /// Show what a device would answer, without connecting to it.
-#[utoipa::path(post, path = "/devices/{id}/preview", tag = "devices",
+#[utoipa::path(post, operation_id = "preview_device", path = "/devices/{id}/preview", tag = "devices",
     params(("id" = u32, Path)),
     request_body = PreviewRequest,
     responses(
@@ -428,7 +641,12 @@ pub async fn preview(
     Path(id): Path<u32>,
     JsonBody(request): JsonBody<PreviewRequest>,
 ) -> Result<Json<Preview>, ApiError> {
-    let device = Arc::new(LiveDevice::new(state.fleet.device(id)?.device()));
+    answer(state.fleet.device(id)?.device(), &request).map(Json)
+}
+
+/// Runs one command in a session of its own.
+pub fn answer(device: Arc<Device>, request: &PreviewRequest) -> Result<Preview, ApiError> {
+    let device = Arc::new(LiveDevice::new(device));
     let username = request.username.as_deref().unwrap_or("admin");
     let mut session = Session::new(device, username);
     if let Some(mode) = &request.mode
@@ -450,12 +668,12 @@ pub async fn preview(
         Origin::BuiltIn => (Level::BuiltIn, None),
         Origin::Unknown => (Level::Unknown, None),
     };
-    Ok(Json(Preview {
+    Ok(Preview {
         prompt,
         output,
         level,
         profile,
         mode: session.mode().to_owned(),
         exits,
-    }))
+    })
 }

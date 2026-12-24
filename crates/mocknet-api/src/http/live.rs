@@ -13,7 +13,7 @@ use tokio_stream::{Stream, StreamExt};
 use utoipa::IntoParams;
 
 use super::ApiState;
-use super::error::Query;
+use super::error::{ApiError, ErrorBody, Query};
 use crate::activity::{BUCKETS, CommandCount};
 use crate::live::{Metrics, Update};
 
@@ -41,6 +41,13 @@ pub async fn events(
     responses((status = 200, body = Metrics)))]
 pub async fn current(State(state): State<ApiState>) -> Json<Metrics> {
     Json(state.live.latest().metrics.clone())
+}
+
+/// The load of the last five minutes, second by second, oldest first.
+#[utoipa::path(get, path = "/metrics/history", tag = "live",
+    responses((status = 200, body = Vec<Metrics>)))]
+pub async fn history(State(state): State<ApiState>) -> Json<Vec<Metrics>> {
+    Json(state.live.history())
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -74,12 +81,35 @@ pub async fn unmatched_commands(
     Json(state.activity.unmatched_commands(limit))
 }
 
-/// Forget the unmatched commands, for example after adding the missing data.
+/// One command to forget. Without both fields, all are forgotten.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetRequest {
+    profile: Option<String>,
+    /// As listed.
+    command: Option<String>,
+}
+
+/// Forget the unmatched commands, or one of them, for example after adding the
+/// missing data.
 #[utoipa::path(delete, path = "/commands/unmatched", tag = "live",
-    responses((status = 204)))]
-pub async fn clear_unmatched_commands(State(state): State<ApiState>) -> StatusCode {
-    state.activity.clear_unmatched_commands();
-    StatusCode::NO_CONTENT
+    params(ForgetRequest),
+    responses(
+        (status = 204),
+        (status = 422, description = "Only one of the two fields was given", body = ErrorBody)))]
+pub async fn clear_unmatched_commands(
+    State(state): State<ApiState>,
+    Query(request): Query<ForgetRequest>,
+) -> Result<StatusCode, ApiError> {
+    match (request.profile, request.command) {
+        (Some(profile), Some(command)) => {
+            state.activity.forget_unmatched_command(&profile, &command);
+        }
+        (None, None) => state.activity.clear_unmatched_commands(),
+        _ => return Err(ApiError::invalid("name both the profile and the command")),
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Metrics for Prometheus.

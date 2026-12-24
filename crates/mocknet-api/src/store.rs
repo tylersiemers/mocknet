@@ -121,8 +121,12 @@ impl Store {
         Ok(transaction.commit().await?)
     }
 
-    pub async fn put_device(&mut self, device: &DeviceRecord) -> Result<(), StoreError> {
-        put_device(&mut self.0, device).await
+    pub async fn put_devices(&mut self, devices: &[DeviceRecord]) -> Result<(), StoreError> {
+        let mut transaction = self.0.begin().await?;
+        for device in devices {
+            put_device(&mut transaction, device).await?;
+        }
+        Ok(transaction.commit().await?)
     }
 
     pub async fn delete_devices(&mut self, ids: &[u32]) -> Result<(), StoreError> {

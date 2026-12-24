@@ -1,0 +1,2857 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "MockNet",
+    "description": "Manage simulated network devices and watch what clients do with them.",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/commands/top": {
+      "get": {
+        "tags": [
+          "live"
+        ],
+        "summary": "List the most-used commands since the server started.",
+        "operationId": "top_commands",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most 1000. The default is 20.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandCount"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/commands/unmatched": {
+      "get": {
+        "tags": [
+          "live"
+        ],
+        "summary": "List the commands that got the unknown-command error: missing mock data.",
+        "operationId": "unmatched_commands",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most 1000. The default is 20.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandCount"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "live"
+        ],
+        "summary": "Forget the unmatched commands, or one of them, for example after adding the\nmissing data.",
+        "operationId": "clear_unmatched_commands",
+        "parameters": [
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "command",
+            "in": "query",
+            "description": "As listed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "422": {
+            "description": "Only one of the two fields was given",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List devices.",
+        "operationId": "list_devices",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the hostname, a tag or the port.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "id",
+                "hostname",
+                "port",
+                "profile"
+              ]
+            }
+          },
+          {
+            "name": "descending",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most 1000. The default is 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Create one device.",
+        "operationId": "create_device",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDevice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ID, hostname or port is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Delete every device that matches.",
+        "operationId": "delete_matching_devices",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the hostname, a tag or the port.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "all",
+            "in": "query",
+            "description": "Must be `true` to delete devices without any condition.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No condition was given",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Enable, disable or tag many devices: all of them, or none.",
+        "operationId": "update_devices",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMany"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Updated"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An ID does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A port is in use, or the open file limit is too low",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/bulk": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Create many similar devices: all of them, or none if one is not possible.",
+        "operationId": "create_devices",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDevices"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkCreated"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An ID, hostname or port is taken, or the open file limit is too low",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/delete": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Delete devices by ID: all of them, or none if one does not exist.",
+        "operationId": "delete_devices",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteMany"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "An ID does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/export": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Export the devices that match, for the system under test.",
+        "description": "CSV has one more column for each generated value, such as\n`generated_serial`. The Ansible inventory has a group for each profile and,\nwith the prefix `tag_`, for each tag. It sets the platform and connection\ntype of devices whose profile has `ansible_network_os`.",
+        "operationId": "devices",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv",
+                "json",
+                "ansible"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the hostname, a tag or the port.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExportedDevice"
+                  }
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/ids": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List only the IDs of devices, on all pages, to act on them afterwards.",
+        "operationId": "list_device_ids",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the hostname, a tag or the port.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read a device.",
+        "operationId": "read_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Delete a device and drop its sessions.",
+        "operationId": "delete_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Change a device. Open sessions stay and change with their next command.",
+        "operationId": "update_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The hostname or port is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}/activity": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List what clients last did on a device, newest first.",
+        "operationId": "device_activity",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DeviceActivity"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}/commands": {
+      "get": {
+        "tags": [
+          "custom commands"
+        ],
+        "summary": "List the custom commands of a device.",
+        "operationId": "list_commands",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandSource"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "custom commands"
+        ],
+        "summary": "Replace all custom commands of a device.",
+        "operationId": "replace_commands",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CommandSource"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandSource"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A command has a mistake",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "custom commands"
+        ],
+        "summary": "Add one custom command to a device.",
+        "operationId": "add_command",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandSource"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommandSource"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The command has a mistake or already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}/effective-commands": {
+      "get": {
+        "tags": [
+          "custom commands"
+        ],
+        "summary": "List every command of a device: its own, its profile's, then each parent\nprofile's.",
+        "operationId": "effective_commands",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EffectiveCommand"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}/preview": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Show what a device would answer, without connecting to it.",
+        "operationId": "preview_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The mode does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "live"
+        ],
+        "summary": "Watch metrics and sessions as Server-Sent Events.",
+        "description": "There is one event a second, named `update`. It lists at most 50 session\nevents, however many there were.",
+        "operationId": "events",
+        "responses": {
+          "200": {
+            "description": "The data of each event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Update"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/metrics": {
+      "get": {
+        "tags": [
+          "live"
+        ],
+        "summary": "The load over the last second, as in the latest live event.",
+        "operationId": "current",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Metrics"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/metrics/history": {
+      "get": {
+        "tags": [
+          "live"
+        ],
+        "summary": "The load of the last five minutes, second by second, oldest first.",
+        "operationId": "history",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Metrics"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/profiles": {
+      "get": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "List all profiles.",
+        "operationId": "list_profiles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProfileSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Create or import a profile.",
+        "operationId": "create_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileSource"
+              }
+            },
+            "application/yaml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The profile has a mistake",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/profiles/preview": {
+      "post": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Check a profile and show what a device of it would answer, without saving\nit. Saving can still fail if the profile breaks one of its devices.",
+        "operationId": "preview_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfilePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfilePreview"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The profile has a mistake, or the mode does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/profiles/{name}": {
+      "get": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Read a profile.",
+        "operationId": "read_profile",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Replace a profile. Its devices change with their next command.",
+        "operationId": "replace_profile",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileSource"
+              }
+            },
+            "application/yaml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The profile has a mistake, or breaks a device or a child profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Delete a profile that no device or other profile uses.",
+        "operationId": "delete_profile",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The profile is in use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/profiles/{name}/yaml": {
+      "get": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Export a profile as YAML.",
+        "operationId": "export_profile",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tags": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "List the tags in use.",
+        "operationId": "list_tags",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TagCount"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "live"
+        ],
+        "summary": "Metrics for Prometheus.",
+        "operationId": "prometheus",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BulkCreated": {
+        "type": "object",
+        "description": "Which devices were created.",
+        "required": [
+          "created",
+          "first_id",
+          "last_id",
+          "first_port",
+          "last_port"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "first_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "first_port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "last_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "last_port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkDevices": {
+        "type": "object",
+        "description": "Many similar devices with consecutive IDs and ports.",
+        "required": [
+          "count",
+          "profiles",
+          "hostname"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "credentials": {
+            "$ref": "#/components/schemas/Credentials"
+          },
+          "first_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "By default the next ID that was never used.",
+            "minimum": 0
+          },
+          "first_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "By default the first free range from 20000.",
+            "minimum": 0
+          },
+          "hostname": {
+            "type": "string",
+            "description": "For example `sw-{site}-{n:05}`. `{n}` is the device ID."
+          },
+          "placeholders": {
+            "type": "object",
+            "description": "Values for the other placeholders, such as `{\"site\": [\"ams\", \"fra\"]}`.\nThey take turns after each round of the profile mix, so that every value\ngets the same mix.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "profiles": {
+            "type": "object",
+            "description": "Names of profiles with their share of the devices, such as\n`{\"cisco-ios\": 3, \"nokia-sros\": 1}`.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandCount": {
+        "type": "object",
+        "description": "How often clients of one profile sent a command.",
+        "required": [
+          "command",
+          "profile",
+          "count",
+          "last_seen_ms",
+          "last_device_id",
+          "last_hostname"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "As typed, except for repeated spaces."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_device_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "last_hostname": {
+            "type": "string"
+          },
+          "last_seen_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in milliseconds.",
+            "minimum": 0
+          },
+          "profile": {
+            "type": "string"
+          }
+        }
+      },
+      "CommandSource": {
+        "type": "object",
+        "description": "One command: what the client sends, and the mock output to return.",
+        "required": [
+          "match",
+          "output"
+        ],
+        "properties": {
+          "match": {
+            "$ref": "#/components/schemas/PatternSource"
+          },
+          "modes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Modes the command works in. Without this, it works in every mode."
+          },
+          "output": {
+            "type": "string"
+          },
+          "raw": {
+            "type": "boolean",
+            "description": "Send the output as it is, without treating it as a template."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CredentialKeyword": {
+        "type": "string",
+        "enum": [
+          "accept-any"
+        ]
+      },
+      "Credentials": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CredentialKeyword"
+          },
+          {
+            "$ref": "#/components/schemas/Password"
+          }
+        ],
+        "description": "`accept-any`, or the one username and password that a device accepts."
+      },
+      "DeleteMany": {
+        "type": "object",
+        "description": "The devices to delete.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "Deleted": {
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceActivity": {
+        "type": "object",
+        "description": "Something a client did on one device.",
+        "required": [
+          "time_ms",
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DeviceActivityKind"
+          },
+          "text": {
+            "type": "string",
+            "description": "The command, or the username and address of the client."
+          },
+          "time_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in milliseconds.",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceActivityKind": {
+        "type": "string",
+        "enum": [
+          "logged_in",
+          "login_failed",
+          "logged_out",
+          "command",
+          "unmatched_command"
+        ]
+      },
+      "DeviceDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DeviceSummary"
+          },
+          {
+            "type": "object",
+            "required": [
+              "variables",
+              "values",
+              "commands"
+            ],
+            "properties": {
+              "commands": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CommandSource"
+                }
+              },
+              "values": {
+                "type": "object",
+                "description": "Every variable that templates see, generated and inherited ones included.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "variables": {
+                "type": "object",
+                "description": "Variables set on this device.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "DevicePage": {
+        "type": "object",
+        "required": [
+          "total",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceSummary"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "description": "Devices that match, on all pages.",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "hostname",
+          "address",
+          "port",
+          "profile",
+          "vendor",
+          "os",
+          "enabled",
+          "credentials",
+          "tags",
+          "custom_commands"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "IP address to connect to."
+          },
+          "credentials": {
+            "$ref": "#/components/schemas/Credentials"
+          },
+          "custom_commands": {
+            "type": "integer",
+            "description": "How many custom commands the device has.",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "os": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "profile": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "vendor": {
+            "type": "string"
+          }
+        }
+      },
+      "DeviceUpdate": {
+        "type": "object",
+        "description": "Changes to a device. Fields that are left out stay as they are; `tags`,\n`variables` and `commands` are replaced as a whole.",
+        "properties": {
+          "commands": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CommandSource"
+            }
+          },
+          "credentials": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Credentials"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Disabling a device drops its sessions."
+          },
+          "hostname": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "variables": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "EffectiveCommand": {
+        "type": "object",
+        "description": "A command that a device answers, or would if another did not win.",
+        "required": [
+          "command",
+          "overridden"
+        ],
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/CommandSource"
+          },
+          "overridden": {
+            "type": "boolean",
+            "description": "Another command always answers instead."
+          },
+          "overridden_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The profile of that other command, or nothing for a custom command."
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The profile that defines it, or nothing for a custom command."
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "What went wrong, for people to read."
+          }
+        }
+      },
+      "ExportedDevice": {
+        "type": "object",
+        "description": "One device, with everything needed to log in and to check the results.",
+        "required": [
+          "id",
+          "hostname",
+          "address",
+          "port",
+          "username",
+          "password",
+          "vendor",
+          "os",
+          "profile",
+          "enabled",
+          "tags",
+          "generated"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "ansible_network_os": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What Ansible calls the platform, if the profile says so."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generated": {
+            "type": "object",
+            "description": "Generated values, such as the serial number.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "os": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "profile": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "username": {
+            "type": "string",
+            "description": "If the device accepts any credentials, these are examples."
+          },
+          "vendor": {
+            "type": "string"
+          }
+        }
+      },
+      "Filter": {
+        "type": "string",
+        "description": "What a pipe keyword does. Profiles choose the keywords.",
+        "enum": [
+          "include",
+          "exclude",
+          "begin",
+          "section",
+          "no-more"
+        ]
+      },
+      "GeneratedSource": {
+        "type": "object",
+        "required": [
+          "generate"
+        ],
+        "properties": {
+          "generate": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Level": {
+        "type": "string",
+        "enum": [
+          "empty",
+          "device",
+          "profile",
+          "built_in",
+          "unknown"
+        ]
+      },
+      "Metrics": {
+        "type": "object",
+        "description": "Load over the last second.",
+        "required": [
+          "time_ms",
+          "devices",
+          "devices_enabled",
+          "connections_open",
+          "sessions_active",
+          "connections_per_second",
+          "logins_per_second",
+          "login_failures_per_second",
+          "commands_per_second",
+          "unmatched_per_second"
+        ],
+        "properties": {
+          "commands_per_second": {
+            "type": "number",
+            "format": "double"
+          },
+          "connections_open": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Open TCP connections, including those that have not logged in."
+          },
+          "connections_per_second": {
+            "type": "number",
+            "format": "double"
+          },
+          "devices": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "devices_enabled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "login_failures_per_second": {
+            "type": "number",
+            "format": "double"
+          },
+          "logins_per_second": {
+            "type": "number",
+            "format": "double"
+          },
+          "response_ms_p50": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Estimated from histogram buckets. Missing if there were no commands."
+          },
+          "response_ms_p99": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "sessions_active": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "time_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in milliseconds.",
+            "minimum": 0
+          },
+          "unmatched_per_second": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "ModeSource": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "prompt": {
+            "type": "string"
+          },
+          "unknown_command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Replaces the profile's `unknown_command` in this mode."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewDevice": {
+        "type": "object",
+        "description": "A device to create.",
+        "required": [
+          "hostname",
+          "profile"
+        ],
+        "properties": {
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandSource"
+            },
+            "description": "Take precedence over the profile's commands."
+          },
+          "credentials": {
+            "$ref": "#/components/schemas/Credentials",
+            "description": "By default any username is accepted with any password or key."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "A disabled device refuses connections."
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Fixed for the life of the device: its serial number and host key derive\nfrom it. By default the next ID that was never used.",
+            "minimum": 0
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "By default the first free port from 20000.",
+            "minimum": 0
+          },
+          "profile": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "variables": {
+            "type": "object",
+            "description": "Replace the profile's variables, or add new ones.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "OneOrMore": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "PagingSource": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "default_lines"
+        ],
+        "properties": {
+          "default_lines": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "disable_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "length_command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A command that takes the page length as its last word; 0 disables paging."
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Password": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PatternSource": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/RegexSource"
+          }
+        ],
+        "description": "What a profile author writes to name a command: its full text, or\n`{ regex: ... }`, which must match the whole command."
+      },
+      "Preview": {
+        "type": "object",
+        "required": [
+          "prompt",
+          "output",
+          "level",
+          "mode",
+          "exits"
+        ],
+        "properties": {
+          "exits": {
+            "type": "boolean",
+            "description": "Whether the command ends the session."
+          },
+          "level": {
+            "$ref": "#/components/schemas/Level"
+          },
+          "mode": {
+            "type": "string",
+            "description": "Mode after the command."
+          },
+          "output": {
+            "type": "string",
+            "description": "Exactly what a client would see, except that SSH ends lines with CRLF."
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The profile that defines the command, if `level` is `profile`."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The prompt that the command was typed at."
+          }
+        }
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "By default the mode after login."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "By default `admin`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProfileDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProfileSummary"
+          },
+          {
+            "type": "object",
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/ProfileSource",
+                "description": "The profile as written, without what it inherits. Send this back,\nchanged, to edit the profile."
+              }
+            }
+          }
+        ]
+      },
+      "ProfilePreview": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Preview"
+          },
+          {
+            "type": "object",
+            "required": [
+              "modes"
+            ],
+            "properties": {
+              "modes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Every mode of the profile, inherited ones included."
+              }
+            }
+          }
+        ]
+      },
+      "ProfilePreviewRequest": {
+        "type": "object",
+        "required": [
+          "yaml",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Lend the hostname, the ID and, if it uses the profile or its parent, the\nvariables of this device. By default a made-up device is used.",
+            "minimum": 0
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "By default the mode after login."
+          },
+          "yaml": {
+            "type": "string",
+            "description": "The profile, which need not be saved."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProfileSource": {
+        "type": "object",
+        "description": "A profile as written in YAML. Everything except the name can come from the\nparent profile instead.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "ansible_network_os": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What Ansible calls this platform, such as `cisco.ios.ios`. It is only\nused in the Ansible export."
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandSource"
+            }
+          },
+          "extends": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "initial_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "login_banner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logout_commands": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "modes": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ModeSource"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paging": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PagingSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pipes": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Filter"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "ssh_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transitions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TransitionSource"
+            }
+          },
+          "unknown_command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "variables": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/VariableSource"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "vendor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProfileSummary": {
+        "type": "object",
+        "required": [
+          "name",
+          "vendor",
+          "os",
+          "commands",
+          "devices"
+        ],
+        "properties": {
+          "commands": {
+            "type": "integer",
+            "description": "Commands of this profile itself, without its parents'.",
+            "minimum": 0
+          },
+          "devices": {
+            "type": "integer",
+            "description": "Devices that use this profile directly.",
+            "minimum": 0
+          },
+          "extends": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Parent profile."
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "vendor": {
+            "type": "string"
+          }
+        }
+      },
+      "RegexSource": {
+        "type": "object",
+        "required": [
+          "regex"
+        ],
+        "properties": {
+          "regex": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionEvent": {
+        "type": "object",
+        "required": [
+          "time_ms",
+          "kind",
+          "device_id",
+          "hostname",
+          "username",
+          "client"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "description": "Address and port of the client."
+          },
+          "device_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionEventKind"
+          },
+          "time_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time in milliseconds.",
+            "minimum": 0
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionEventKind": {
+        "type": "string",
+        "enum": [
+          "logged_in",
+          "login_failed",
+          "logged_out"
+        ]
+      },
+      "SessionEvents": {
+        "type": "object",
+        "description": "The latest session events since the previous update.",
+        "required": [
+          "events",
+          "omitted"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionEvent"
+            },
+            "description": "Oldest first."
+          },
+          "omitted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Earlier events that were left out because there were too many.",
+            "minimum": 0
+          }
+        }
+      },
+      "TagCount": {
+        "type": "object",
+        "required": [
+          "tag",
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tag": {
+            "type": "string"
+          }
+        }
+      },
+      "TransitionSource": {
+        "type": "object",
+        "required": [
+          "from",
+          "command",
+          "to"
+        ],
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/PatternSource"
+          },
+          "from": {
+            "$ref": "#/components/schemas/OneOrMore"
+          },
+          "output": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Update": {
+        "type": "object",
+        "required": [
+          "metrics",
+          "sessions"
+        ],
+        "properties": {
+          "metrics": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/SessionEvents"
+          }
+        }
+      },
+      "UpdateMany": {
+        "type": "object",
+        "description": "One change to many devices.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "add_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Disabling devices drops their sessions."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          "remove_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "Updated": {
+        "type": "object",
+        "required": [
+          "updated"
+        ],
+        "properties": {
+          "updated": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "VariableSource": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/GeneratedSource"
+          }
+        ]
+      }
+    }
+  }
+}

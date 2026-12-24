@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use mocknet_core::{
-    Device, DeviceError, Profile, ProfileError, ProfileSource, check_fleet, compile_all,
+    Credentials, Device, DeviceError, DeviceSpec, Profile, ProfileError, ProfileSource,
+    check_fleet, compile_all,
 };
 use mocknet_ssh::{Endpoint, Server, ServerError};
 use tokio::net::TcpListener;
@@ -360,39 +361,61 @@ impl Fleet {
     pub async fn update(
         self: &Arc<Self>,
         id: u32,
-        change: impl FnOnce(&DeviceRecord) -> DeviceUpdate + Send + 'static,
+        change: impl Fn(&DeviceRecord) -> DeviceUpdate + Send + 'static,
     ) -> Result<Arc<DeviceEntry>, FleetError> {
+        self.update_all(vec![id], change).await?;
+        self.device(id)
+    }
+
+    /// Changes all of the devices or none. When there is more than one, the
+    /// change must not touch hostnames or ports: they are only compared with
+    /// those of the fleet as it was.
+    pub async fn update_all(
+        self: &Arc<Self>,
+        ids: Vec<u32>,
+        change: impl Fn(&DeviceRecord) -> DeviceUpdate + Send + 'static,
+    ) -> Result<usize, FleetError> {
+        let ids: BTreeSet<u32> = ids.into_iter().collect();
         let fleet = Arc::clone(self);
         finish(async move {
             let mut writer = fleet.writer.lock().await;
-            let (old, record, profiles, enabled) = {
+            let (old, records, profiles, enabled) = {
                 let state = fleet.read();
-                let old = state.device(id)?;
-                let record = old.record.updated(change(&old.record));
-                record.check().map_err(FleetError::Invalid)?;
-                state.check_unique(&record)?;
-                let profiles = state.profiles_for(std::slice::from_ref(&record))?;
+                let mut old = Vec::with_capacity(ids.len());
+                let mut records = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let entry = state.device(id)?;
+                    let record = entry.record.updated(change(&entry.record));
+                    record.check().map_err(FleetError::Invalid)?;
+                    state.check_unique(&record)?;
+                    old.push(entry);
+                    records.push(record);
+                }
+                let profiles = state.profiles_for(&records)?;
                 let all = state.devices.values();
                 let enabled = all.filter(|entry| entry.record.enabled).count();
-                (old, record, profiles, enabled)
+                (old, records, profiles, enabled)
             };
-            let (seed, copy) = (fleet.seed, record.clone());
-            let built = blocking(move || build(seed, vec![copy], &profiles)).await?;
+            let (seed, copy) = (fleet.seed, records.clone());
+            let built = blocking(move || build(seed, copy, &profiles)).await?;
 
-            let was = old.record.enabled.then_some(old.record.port);
-            let now = record.enabled.then_some(record.port);
-            let listener = match now.filter(|_| was != now) {
-                Some(port) => {
-                    fleet
-                        .file_limit
-                        .check(enabled + usize::from(was.is_none()))?;
-                    Some((port, fleet.server.bind(port).await?))
+            let open = |record: &DeviceRecord| record.enabled.then_some(record.port);
+            let (mut opened, mut to_bind) = (0, Vec::new());
+            for (old, new) in old.iter().zip(&records) {
+                if open(new).is_some() && open(new) != open(&old.record) {
+                    opened += usize::from(!old.record.enabled);
+                    to_bind.push(new);
                 }
-                None => None,
-            };
-            writer.store.put_device(&record).await?;
+            }
+            if opened > 0 {
+                fleet.file_limit.check(enabled + opened)?;
+            }
+            let listeners = bind(&fleet.server, to_bind).await?;
+            let mut listeners: HashMap<u16, TcpListener> = listeners.into_iter().collect();
+            writer.store.put_devices(&records).await?;
 
-            for (record, device) in built {
+            for (old, (record, device)) in old.iter().zip(built) {
+                let (was, now) = (open(&old.record), open(&record));
                 let endpoint = if was.is_some() && now.is_none() {
                     old.endpoint.close();
                     Arc::new(Endpoint::new(device))
@@ -400,17 +423,18 @@ impl Fleet {
                     old.endpoint.update(device);
                     Arc::clone(&old.endpoint)
                 };
+                let kept = Arc::clone(&endpoint);
                 fleet.write().insert(DeviceEntry { record, endpoint });
+                if let Some(port) = was.filter(|_| was != now) {
+                    fleet.server.stop(port).await;
+                }
+                if let Some(port) = now
+                    && let Some(listener) = listeners.remove(&port)
+                {
+                    fleet.server.serve(port, listener, kept);
+                }
             }
-            if let Some(port) = was.filter(|_| was != now) {
-                fleet.server.stop(port).await;
-            }
-            let entry = fleet.device(id)?;
-            if let Some((port, listener)) = listener {
-                let endpoint = Arc::clone(&entry.endpoint);
-                fleet.server.serve(port, listener, endpoint);
-            }
-            Ok(entry)
+            Ok(records.len())
         })
         .await
     }
@@ -496,6 +520,44 @@ impl Fleet {
         .await
     }
 
+    /// Compiles a profile as if it had been saved, and builds one device of it.
+    /// Nothing is changed or stored.
+    pub async fn try_profile(
+        self: &Arc<Self>,
+        source: ProfileSource,
+        sample: Option<u32>,
+    ) -> Result<Arc<Device>, FleetError> {
+        let name = source.name().to_owned();
+        let parent = source.extends().map(str::to_owned);
+        let (mut sources, record) = {
+            let state = self.read();
+            let others = state.profiles.values();
+            let others = others.filter(|entry| entry.source.name() != name);
+            let sources: Vec<_> = others.map(|entry| entry.source.as_ref().clone()).collect();
+            let record = sample.map(|id| state.device(id)).transpose()?;
+            (sources, record.map(|entry| entry.record.clone()))
+        };
+        sources.push(source);
+        let related = record.as_ref().is_some_and(|record| {
+            record.profile == name || Some(&record.profile) == parent.as_ref()
+        });
+        let seed = self.seed;
+        blocking(move || {
+            let compiled = compile_all(sources)?;
+            let profile = compiled.get(&name).ok_or_else(|| no_profile(&name))?;
+            let mut spec = record
+                .as_ref()
+                .map_or_else(sample_device, DeviceRecord::spec);
+            // The profile is on trial, not what the device adds to it.
+            spec.commands.clear();
+            if !related {
+                spec.variables.clear();
+            }
+            Ok(Arc::new(Device::new(seed, spec, Arc::clone(profile))?))
+        })
+        .await
+    }
+
     pub async fn delete_profile(self: &Arc<Self>, name: String) -> Result<(), FleetError> {
         let fleet = Arc::clone(self);
         finish(async move {
@@ -559,6 +621,17 @@ async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, FleetError> + Send + 'static,
 ) -> Result<T, FleetError> {
     tokio::task::spawn_blocking(work).await?
+}
+
+/// Stands in for a device when a profile has none yet.
+fn sample_device() -> DeviceSpec {
+    DeviceSpec {
+        id: 1,
+        hostname: "sample-00001".into(),
+        credentials: Credentials::AcceptAny,
+        variables: BTreeMap::new(),
+        commands: Vec::new(),
+    }
 }
 
 fn no_profile(name: &str) -> FleetError {
