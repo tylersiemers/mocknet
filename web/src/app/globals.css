@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --page: #f6f6f4;
+  --surface: #ffffff;
+  --sunken: #f1f1ee;
+  --line: #e2e2dd;
+  --line-strong: #c9c9c2;
+  --ink: #191919;
+  --muted: #62625d;
+  --accent: #1b64be;
+  --accent-ink: #ffffff;
+  --accent-soft: #e6f0fc;
+  --good: #0a7a1a;
+  --bad: #c22f30;
+  --bad-soft: #fdeeee;
+  --warn: #8a5a00;
+  --warn-soft: #fff4dc;
+  --series-1: #257de0;
+  --series-2: #f47230;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111;
+    --surface: #191919;
+    --sunken: #222221;
+    --line: #2e2e2c;
+    --line-strong: #474743;
+    --ink: #efefef;
+    --muted: #a3a39d;
+    --accent: #6aabf1;
+    --accent-ink: #0b1a2b;
+    --accent-soft: #16283d;
+    --good: #35c04b;
+    --bad: #f07a7a;
+    --bad-soft: #351a1a;
+    --warn: #f0b74a;
+    --warn-soft: #33270f;
+    --series-1: #338ced;
+    --series-2: #e76624;
+  }
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+body {
+  background: var(--page);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button:not(:disabled),
+select:not(:disabled),
+summary {
+  cursor: pointer;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
