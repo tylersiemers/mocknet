@@ -55,8 +55,8 @@ variables:
 commands:
   - match: show version
     output: |
-      {{ version }} both/x86_64 Nokia {{ model }} Copyright (c) 2000-2024 Nokia.
-      All rights reserved. All use subject to applicable license agreements.
+      {{ version }} both/x86_64 Nokia {{ model }} Copyright (c) 2000-2024 MockData.
+      All rights reserved. This is simulated output.
       Built by builder in /builds/mock
   - match: show system information
     output: |

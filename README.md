@@ -135,7 +135,7 @@ Automated tests log in with OpenSSH, Paramiko, Netmiko and Scrapli on Linux. The
 
 ## Development
 
-[CLAUDE.md](CLAUDE.md) is the original specification, with the design rules and what is out of scope.
+[CLAUDE.md](CLAUDE.md) is the original specification, with the design rules and what is out of scope. [CONTRIBUTING.md](CONTRIBUTING.md) says what mock output may be added to this repository.
 
 Run these checks after a change:
 

@@ -56,4 +56,5 @@ Both do the same. The MCP tools are named after the API's operation IDs. Prefer 
 This part is only for changes to MockNet itself, in its repository. `CLAUDE.md` is the specification and holds the working rules; read it first. `README.md` lists the checks to run.
 
 - Tools come from the API: a new route in `crates/mocknet-api/src/http` with an `operation_id` is a new MCP tool. A test fails until it is covered, and until `npm run types` in `web/` has updated the generated types.
+- Write the mock output of built-in profiles yourself, as `CONTRIBUTING.md` explains.
 - This file is also the skill `mocknet`. `.claude/skills/mocknet` and `.agents/skills/mocknet` link to it, and the MCP server serves it, so edit only this file.
