@@ -17,16 +17,15 @@ MockNet does not forward traffic or run routing protocols, and it has no SNMP, N
 
 ## Quick start
 
-You need Git, stable [Rust](https://rustup.rs) 1.89 or later and, for the web UI, [Node.js](https://nodejs.org) 22.12 or later.
+You need [Docker](https://docs.docker.com/get-started/get-docker/) and Git, nothing else.
 
 ```sh
 git clone https://github.com/tylersiemers/mocknet.git
 cd mocknet
-(cd web && npm ci && npm run build)       # optional: the web UI
-cargo run --release -p mocknet-server
+docker compose up --build
 ```
 
-The first build takes a few minutes. Then, in another terminal, log in to a simulated Cisco switch. The password is `mocknet`:
+The first start builds MockNet, which takes some minutes. Then open the web UI at <http://127.0.0.1:8080>, or log in to a simulated Cisco switch from another terminal. The password is `mocknet`:
 
 ```sh
 ssh -p 20000 admin@127.0.0.1 "show version"
@@ -34,30 +33,27 @@ ssh -p 20000 admin@127.0.0.1 "show version"
 
 ```
 Cisco IOS Software, C2960X Software, Version 15.2(7)E3, RELEASE SOFTWARE (fc3)
-sw-lab-00001 uptime is 12 weeks, 3 days, 4 hours, 11 minutes
+dev-00001 uptime is 12 weeks, 3 days, 4 hours, 11 minutes
 Processor board ID FOC1489J3Y9
 Model number                    : WS-C2960X-48FPD-L
 ```
 
-Leave out `"show version"` for an interactive session; `exit` ends it. Three more devices are running, with the same password:
+Leave out `"show version"` for an interactive session; `exit` ends it. Ten devices are running on the ports 20000 to 20009, all with the same password. Two of the others to try:
 
 | Port | Device | Try | Log out with |
 |---|---|---|---|
-| 20001 | Nokia SR OS | `show version` | `logout` |
-| 20002 | mynewos, the invented vendor | `display system` | `bye` |
-| 20003 | mynewos-edge, a variant of mynewos with custom commands of its own | `display tunnels` | `bye` |
+| 20003 | mynewos, the invented vendor | `display system` | `bye` |
+| 20004 | Nokia SR OS | `show version` | `logout` |
 
-The web UI is at <http://127.0.0.1:8080>.
-
-There is also a [Docker setup](docs/docker.md), started with `docker compose up --build`.
+Ctrl-C stops MockNet. Your devices and profiles are kept for the next start; `docker compose down -v` deletes them. [docs/docker.md](docs/docker.md) has more, such as using your own configuration. To run MockNet without Docker, [build it from source](#build-from-source).
 
 ### Create more devices
 
-In the web UI, open **Devices** and create as many as you like. Or use the API, here for 1,000 devices, three Cisco for each Nokia:
+In the web UI, open **Devices** and create as many as you like. Or use the API, here for 80 devices, three Cisco for each Nokia:
 
 ```sh
 curl http://127.0.0.1:8080/api/v1/devices/bulk -H 'content-type: application/json' -d '{
-  "count": 1000,
+  "count": 80,
   "profiles": { "cisco-ios": 3, "nokia-sros": 1 },
   "hostname": "sw-{n:05}",
   "tags": ["lab"]
@@ -70,7 +66,7 @@ These devices accept any username and password. Export the list for the tool you
 curl "http://127.0.0.1:8080/api/v1/devices/export?format=csv"
 ```
 
-To start with 10,000 devices, run `cargo run --release -p mocknet-server mocknet-10k.yaml`. That needs a high limit on open files, and MockNet says so at startup if yours is too low.
+The Docker setup opens 100 ports, enough for 100 devices. [docs/docker.md](docs/docker.md#port-mode) shows how to open more, and what to use for thousands.
 
 ### Connect an AI agent
 
@@ -86,11 +82,22 @@ claude mcp add --transport http mocknet http://127.0.0.1:8080/mcp
 
 By default only your own computer can reach MockNet. The web UI, the API and the MCP server have **no login**, so think before you open them to a network. What clients type is only compared with mock data and never executed.
 
+## Build from source
+
+Without Docker, you need stable [Rust](https://rustup.rs) 1.89 or later and, for the web UI, [Node.js](https://nodejs.org) 22.12 or later.
+
+```sh
+(cd web && npm ci && npm run build)       # optional: the web UI; again after each update
+cargo run --release -p mocknet-server
+```
+
+This starts the four devices in [mocknet.yaml](mocknet.yaml), on the ports 20000 to 20003 and with the password `mocknet`. There is no limit of 100 ports here. To start with 10,000 devices, run `cargo run --release -p mocknet-server mocknet-10k.yaml`. That needs a high limit on open files, and MockNet says so at startup if yours is too low.
+
 ## Configuration
 
-MockNet reads `mocknet.yaml`, or the file you name as its only argument.
+Built from source, MockNet reads `mocknet.yaml`, or the file you name as its only argument. In Docker, it reads [docker/mocknet.yaml](docker/mocknet.yaml), and [docs/docker.md](docs/docker.md#port-mode) shows how to use your own.
 
-On the first start, it fills the database `mocknet.db` with the profiles in `profiles/` and the devices in `mocknet.yaml`. From then on the database counts, and editing those profiles and devices in the files changes nothing. To start over, stop MockNet and delete `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
+On the first start, it fills a database with the profiles in `profiles/` and the devices in the configuration file. From then on the database counts, and editing those profiles and devices in the files changes nothing. To start over, stop MockNet and delete the database: `docker compose down -v` in Docker, or the files `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
 
 | Setting | Meaning |
 |---|---|
@@ -110,11 +117,10 @@ For many similar devices, use a `bulk` section instead of listing them, as [mock
 
 On a 4-core, 16 GB Linux virtual machine that also ran the test client, MockNet held 10,000 SSH sessions to 10,000 devices in 0.4 GB of memory. With 5,000 of them sending a command every second, 99 % of the answers arrived within 3 ms. [docs/scale.md](docs/scale.md) has the method and all results.
 
-Automated tests log in with OpenSSH, Paramiko, Netmiko and Scrapli on Linux. Not tested so far:
+Automated tests log in with OpenSSH, Paramiko, Netmiko and Scrapli on Linux. The Docker image is built and tried on Intel/AMD and ARM Linux machines after every change. Not tested so far:
 
 - Comparison with real Cisco or Nokia devices
-- macOS, and Docker on macOS, Windows or ARM
-- The Docker image exactly as published here: it was tested with a different Linux base image
+- MockNet on macOS or Windows, with or without Docker
 - The web UI in Safari and Firefox (it was tested in Chromium)
 - Ansible with Nokia devices (it was tried with Cisco devices only)
 
