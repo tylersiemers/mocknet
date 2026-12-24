@@ -13,8 +13,10 @@ publish = false
 axum = { version = "0.8.9", features = ["macros"] }
 clap = { version = "4.6", features = ["derive"] }
 minijinja = "3.1"
+percent-encoding = "2.3"
 regex = "1.13"
 rlimit = "0.12"
+rmcp = { version = "3.17", default-features = false, features = ["server", "skill-digest", "transport-streamable-http-server"] }
 russh = "0.67"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3.1"

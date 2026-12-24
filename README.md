@@ -2,9 +2,11 @@
 
 Simulates network devices over SSH for testing inventory and discovery systems. All output is mock data. See [CLAUDE.md](CLAUDE.md) for the full specification.
 
-**Status:** milestone 6, the last one planned. MockNet serves up to 10,000 devices, each on its own port or, on Linux, its own IP address. Profiles and devices are kept in a SQLite database and can be changed in a web UI or through a REST API while clients are connected. Devices can be made slow or unreliable on purpose.
+**Status:** milestone 7. MockNet serves up to 10,000 devices, each on its own port or, on Linux, its own IP address. Profiles and devices are kept in a SQLite database and can be changed in a web UI, through a REST API, or by agents through MCP while clients are connected. Devices can be made slow or unreliable on purpose.
 
 - [docs/api.md](docs/api.md): the API, with examples
+- [docs/mcp.md](docs/mcp.md): the MCP server, for agents
+- [AGENTS.md](AGENTS.md): what agents need to know, also as a skill
 - [docs/profiles.md](docs/profiles.md): how to write a profile
 - [docs/faults.md](docs/faults.md): delays, failed logins, dropped sessions and other faults
 - [docs/ip-mode.md](docs/ip-mode.md): one IP address per device
@@ -38,6 +40,12 @@ The API is at `http://127.0.0.1:8080/api/v1`:
 curl http://127.0.0.1:8080/api/v1/devices
 ```
 
+Agents can do the same through MCP, for example in Claude Code:
+
+```sh
+claude mcp add --transport http mocknet http://127.0.0.1:8080/mcp
+```
+
 On the first start, MockNet fills the database `mocknet.db` with the profiles in `profiles/` and the devices in `mocknet.yaml`. From then on the database counts, and editing those files changes nothing. To start over, stop MockNet and delete `mocknet.db`, `mocknet.db-wal` and `mocknet.db-shm`.
 
 Pass another configuration file as the only argument. Set `RUST_LOG=mocknet_ssh=debug` for more logging, including successful logins.
@@ -49,7 +57,7 @@ For many similar devices, use a `bulk` section instead of listing them. [mocknet
 | `seed` | Every generated value and host key derives from it. |
 | `listen` | IP address of the devices in port mode. Default `127.0.0.1`. |
 | `ip_mode` | Gives every device its own address instead, for example `{ network: 10.50.0.0/16, port: 22 }`. See [docs/ip-mode.md](docs/ip-mode.md). |
-| `api` | Address and port of the web UI and the API. Default `127.0.0.1:8080`. Neither has a login, so think before opening them to a network. |
+| `api` | Address and port of the web UI, the API and the MCP server. Default `127.0.0.1:8080`. None of them has a login, so think before opening them to a network. |
 | `web` | Folder of the built web UI. Default `web/out`. |
 | `advertise` | IP address of the devices in the web UI and in exports, if it is not `listen`. |
 | `database` | Default: the configuration file's name, ending in `.db`. |

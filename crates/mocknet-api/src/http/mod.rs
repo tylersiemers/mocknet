@@ -5,6 +5,7 @@ mod error;
 mod export;
 mod faults;
 mod live;
+mod mcp;
 mod profiles;
 mod web;
 
@@ -94,18 +95,20 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     routes().split_for_parts().1
 }
 
-/// The API and, from the folder `web`, the web UI.
+/// The API, the MCP server and, from the folder `web`, the web UI.
 pub fn router(state: ApiState, web: &Path) -> Router {
     let (router, document) = routes().split_for_parts();
     let document = Arc::new(document);
-    router
-        .route(
-            "/api/v1/openapi.json",
-            get(async move || Json(document.as_ref().clone())),
-        )
-        .route("/api/{*path}", any(async || error::ApiError::no_route()))
-        .with_state(state)
-        .merge(web::router(web))
+    let live = Arc::clone(&state.live);
+    let api = router.with_state(state);
+    let mcp = mcp::router(api.clone(), &document, live);
+    api.route(
+        "/api/v1/openapi.json",
+        get(async move || Json(document.as_ref().clone())),
+    )
+    .route("/api/{*path}", any(async || error::ApiError::no_route()))
+    .merge(mcp)
+    .merge(web::router(web))
 }
 
 #[cfg(test)]

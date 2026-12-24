@@ -524,7 +524,7 @@ pub struct EffectiveCommand {
 
 /// List every command of a device: its own, its profile's, then each parent
 /// profile's.
-#[utoipa::path(get, operation_id = "effective_commands", path = "/devices/{id}/effective-commands", tag = "custom commands",
+#[utoipa::path(get, operation_id = "list_effective_commands", path = "/devices/{id}/effective-commands", tag = "custom commands",
     params(("id" = u32, Path)),
     responses((status = 200, body = Vec<EffectiveCommand>), (status = 404, body = ErrorBody)))]
 pub async fn effective_commands(
@@ -599,7 +599,7 @@ fn winner(
 }
 
 /// List what clients last did on a device, newest first.
-#[utoipa::path(get, operation_id = "device_activity", path = "/devices/{id}/activity", tag = "devices",
+#[utoipa::path(get, operation_id = "read_device_activity", path = "/devices/{id}/activity", tag = "devices",
     params(("id" = u32, Path)),
     responses((status = 200, body = Vec<DeviceActivity>), (status = 404, body = ErrorBody)))]
 pub async fn activity(

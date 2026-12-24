@@ -12,6 +12,9 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY vendor vendor
 COPY crates crates
+# The MCP server hands these to agents.
+COPY AGENTS.md ./
+COPY docs docs
 # The caches make the next build faster. They are not part of the image, so the
 # result is copied out of them.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

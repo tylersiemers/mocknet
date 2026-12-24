@@ -1,9 +1,11 @@
 # Only what the image is built from.
 *
+!AGENTS.md
 !Cargo.toml
 !Cargo.lock
 !crates
 !docker
+!docs
 !profiles
 !vendor
 !web

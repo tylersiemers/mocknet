@@ -1,3 +1,5 @@
+mod mcp;
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path as FilePath;
 use std::task::Poll;
