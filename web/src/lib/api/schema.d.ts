@@ -957,6 +957,8 @@ export interface components {
             /** Format: int32 */
             default_lines: number;
             disable_commands?: string[];
+            /** @description Template shown when a command turns paging off. */
+            disable_output?: string;
             /** @description A command that takes the page length as its last word; 0 disables paging. */
             length_command?: string | null;
             prompt: string;

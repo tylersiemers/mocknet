@@ -17,6 +17,7 @@ use crate::template::{Sample, TemplateError, Templates};
 pub const RESERVED_VARIABLES: [&str; 4] = ["hostname", "device_id", "username", "command"];
 
 const BANNER: &str = "login_banner";
+const PAGING_OFF: &str = "paging.disable_output";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
@@ -154,6 +155,9 @@ struct PagingSource {
     /// A command that takes the page length as its last word; 0 disables paging.
     #[serde(skip_serializing_if = "Option::is_none")]
     length_command: Option<String>,
+    /// Template shown when a command turns paging off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    disable_output: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -217,6 +221,9 @@ impl ProfileSource {
         ];
         for (place, text) in single {
             texts.extend(text.iter().map(|text| (place.to_owned(), text.as_str())));
+        }
+        if let Some(paging) = &self.paging {
+            texts.push((PAGING_OFF.to_owned(), &paging.disable_output));
         }
         for (name, mode) in &self.modes {
             texts.push((prompt_place(name), &mode.prompt));
@@ -459,7 +466,11 @@ impl Profile {
         if let Some(banner) = &source.login_banner {
             templates.add(BANNER, banner)?;
         }
-        let (actions, transition_outputs) = build_actions(&source, &mut templates)?;
+        let (actions, mut action_outputs) = build_actions(&source, &mut templates)?;
+        if let Some(paging) = &source.paging {
+            templates.add(PAGING_OFF, &paging.disable_output)?;
+            action_outputs.push(PAGING_OFF.to_owned());
+        }
         let paging = source.paging.as_ref().map(build_paging).transpose()?;
 
         let mut layers = vec![Layer {
@@ -489,7 +500,7 @@ impl Profile {
         sample.insert("hostname".into(), "sample".into());
         sample.insert("device_id".into(), "0".into());
         profile.check(&sample)?;
-        for place in transition_outputs {
+        for place in action_outputs {
             let mut sample = profile.with_fixed(&sample);
             sample.insert("username".into(), "admin".into());
             profile.templates.check(&place, &sample)?;
@@ -626,6 +637,14 @@ impl Profile {
     ) -> Option<Result<String, TemplateError>> {
         self.source.login_banner.as_ref()?;
         Some(self.render(BANNER, variables))
+    }
+
+    /// What a command that turns paging off prints, if anything.
+    pub(crate) fn paging_off(&self, variables: &[Value]) -> Result<String, TemplateError> {
+        if self.source.paging.is_none() {
+            return Ok(String::new());
+        }
+        self.render(PAGING_OFF, variables)
     }
 
     /// Renders one of the profile's own templates by name.
@@ -801,6 +820,7 @@ unknown_command: "nope"
         let everywhere = [
             "login_banner: '{{ typo }}'",
             "login_banner: 'Hello {{ username }}'",
+            "paging: { prompt: more, default_lines: 24, disable_output: '{{ typo }}' }",
             "transitions: [{ from: main, command: x, to: main, output: '{{ typo }}' }]",
         ];
         for bad in everywhere {

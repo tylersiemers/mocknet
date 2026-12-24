@@ -31,7 +31,7 @@ If you and the new version changed neighbouring lines, the comments in that prof
 | `modes` | `prompt` template for each mode. An optional `unknown_command` replaces the profile's; `""` accepts any line silently, as configuration modes do. |
 | `transitions` | `command` moves the session `from` one mode, or a list of modes, `to` another. An optional `output` template is shown. |
 | `logout_commands` | Default `[exit]`. A transition with the same command wins in its mode. |
-| `paging` | `prompt`, `default_lines` for clients that do not send their screen height, `disable_commands`, and `length_command`, which takes a number (0 turns paging off). |
+| `paging` | `prompt`, `default_lines` for clients that do not send their screen height, `disable_commands`, `length_command`, which takes a number (0 turns paging off), and `disable_output`, a template that is shown when paging is turned off. |
 | `pipes` | Maps each keyword the client types to `include`, `exclude`, `begin`, `section` or `no-more`. |
 | `unknown_command` | Template for the error. `{{ command }}` is what the client typed. |
 | `variables` | Fixed values, or `{ generate: "FOC####@@@@" }`. |
@@ -55,7 +55,6 @@ A line is looked up in the device's own commands, then its profile, then each pa
 - Each word can be abbreviated, as in `sh ver`, if only one command fits. Words that end in a digit cannot, so `Gi1/0/1` never matches `Gi1/0/10`.
 - A nearer level wins even with a weaker match. If a device has the custom command `show versions`, `show version` on that device runs it.
 - A regex must match the whole line, and is not abbreviated.
-- The commands under `paging` print nothing. Some libraries wait for an answer, as Netmiko does on Arista EOS for `Pagination disabled`. For those, leave `paging` out and add the command with its output.
 
 ## Templates
 

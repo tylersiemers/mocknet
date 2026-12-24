@@ -3033,6 +3033,10 @@
               "type": "string"
             }
           },
+          "disable_output": {
+            "type": "string",
+            "description": "Template shown when a command turns paging off."
+          },
           "length_command": {
             "type": [
               "string",
